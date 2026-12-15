@@ -6,15 +6,25 @@ import {
   expireSession,
   getTokenExpiration,
   SESSION_EXPIRED_EVENT,
+  TERMS_ACCEPTANCE_REQUIRED_EVENT,
 } from "./services/api.js";
 import Auth from "./Auth.jsx";
+import TermsAcceptance from "./TermsAcceptance.jsx";
 import { CampusServices } from "./CampusServices.jsx";
 import Messages from "./Messages.jsx";
 import AdminDashboard from "./AdminDashboard.jsx";
 import PostComposer from "./PostComposer.jsx";
 import GlobalSearch from "./GlobalSearch.jsx";
 import StudentSuggestions from "./StudentSuggestions.jsx";
+import StudyCentre from "./StudyCentre.jsx";
+import UserCard from "./UserCard.jsx";
 import { getThemePreference, persistThemePreference } from "./services/themePreference.js";
+import {
+  normalizeDisplayName,
+  normalizeUserIdentity,
+  validateDisplayName,
+} from "./services/userIdentity.js";
+import { hasAcceptedCurrentTerms } from "./services/termsAcceptance.js";
 import campusConnectLogo from "./assets/cclogo.jpeg";
 import {
   Home,
@@ -64,7 +74,7 @@ const navigation = [
 
 const MARKETPLACE_COMING_SOON = true;
 
-function getSavedUser() {
+function getSavedUserData() {
   try {
     const token = localStorage.getItem("token");
     const savedUser = localStorage.getItem("user");
@@ -73,7 +83,7 @@ function getSavedUser() {
       return null;
     }
 
-    return JSON.parse(savedUser);
+    return normalizeUserIdentity(JSON.parse(savedUser));
   } catch {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
@@ -82,10 +92,20 @@ function getSavedUser() {
   }
 }
 
+function getSavedUser() {
+  const savedUser = getSavedUserData();
+  return hasAcceptedCurrentTerms(savedUser) ? savedUser : null;
+}
+
+function getSavedPendingTermsUser() {
+  const savedUser = getSavedUserData();
+  return savedUser && !hasAcceptedCurrentTerms(savedUser) ? savedUser : null;
+}
+
 const bottomNavigation = [
   { label: "Home", page: "Home Feed", icon: Home },
-  { label: "Marketplace", page: "Marketplace", icon: ShoppingBag },
   { label: "Campus News", page: "Campus News", icon: Newspaper },
+  { label: "Study", page: "Study Centre", icon: BookOpen },
   { label: "Campus Services", page: "Campus Services", icon: Store },
   { label: "Profile", page: "Profile", icon: UserRound },
 ];
@@ -207,6 +227,8 @@ function SellerApplicationDialog({
 
 function App() {
   const [user, setUser] = useState(getSavedUser);
+  const [pendingTermsUser, setPendingTermsUser] = useState(getSavedPendingTermsUser);
+  const [authNotice, setAuthNotice] = useState("");
   const [theme, setTheme] = useState(getThemePreference);
   const [activePage, setActivePage] = useState("Home Feed");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -266,6 +288,9 @@ function App() {
   const [unreadMessages, setUnreadMessages] = useState(0);
   const [messageSocket, setMessageSocket] = useState(null);
   const [notificationConversationId, setNotificationConversationId] = useState("");
+  const [campusNews, setCampusNews] = useState([]);
+  const [campusNewsLoading, setCampusNewsLoading] = useState(false);
+  const [campusNewsError, setCampusNewsError] = useState("");
 
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -279,9 +304,57 @@ function App() {
   const seenPostUserId = useRef("");
 
   useEffect(() => {
+    if (!user) return undefined;
+
+    const handleTermsAcceptanceRequired = (event) => {
+      const pendingUser = {
+        ...user,
+        requiredTermsVersion:
+          event.detail?.requiredTermsVersion || user.requiredTermsVersion || "",
+      };
+      localStorage.setItem("user", JSON.stringify(pendingUser));
+      setPendingTermsUser(pendingUser);
+      setUser(null);
+      setActivePage("Home Feed");
+      setPosts([]);
+      setNotifications([]);
+      setUnreadNotifications(0);
+      setUnreadMessages(0);
+    };
+
+    window.addEventListener(
+      TERMS_ACCEPTANCE_REQUIRED_EVENT,
+      handleTermsAcceptanceRequired,
+    );
+    return () =>
+      window.removeEventListener(
+        TERMS_ACCEPTANCE_REQUIRED_EVENT,
+        handleTermsAcceptanceRequired,
+      );
+  }, [user]);
+
+  useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     persistThemePreference(theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!user || activePage !== "Campus News") return undefined;
+    let cancelled = false;
+    setCampusNewsLoading(true);
+    setCampusNewsError("");
+    apiRequest("/api/news/campus")
+      .then((data) => {
+        if (!cancelled) setCampusNews(Array.isArray(data.news) ? data.news : []);
+      })
+      .catch((error) => {
+        if (!cancelled) setCampusNewsError(error.message || "Could not load campus news.");
+      })
+      .finally(() => {
+        if (!cancelled) setCampusNewsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activePage, user]);
 
   useEffect(() => {
     if (!avatarPreview) return undefined;
@@ -355,6 +428,7 @@ function App() {
     const token = localStorage.getItem("token");
     const handleSessionExpired = () => {
       setUser(null);
+      setPendingTermsUser(null);
       setActivePage("Home Feed");
       setMobileMenuOpen(false);
       setNotificationsOpen(false);
@@ -1104,18 +1178,38 @@ function App() {
   }
 
   function handleLogin(loggedInUser) {
-    localStorage.setItem("user", JSON.stringify(loggedInUser));
+    setAuthNotice("");
+    const normalizedUser = normalizeUserIdentity(loggedInUser);
+    localStorage.setItem("user", JSON.stringify(normalizedUser));
 
-    setUser(loggedInUser);
+    if (!hasAcceptedCurrentTerms(normalizedUser)) {
+      setUser(null);
+      setPendingTermsUser(normalizedUser);
+      return;
+    }
+
+    setPendingTermsUser(null);
+    setUser(normalizedUser);
     setActivePage("Home Feed");
   }
 
-  function handleLogout() {
-    apiRequest("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+  function handleTermsAccepted(acceptance) {
+    const acceptedUser = {
+      ...pendingTermsUser,
+      ...acceptance,
+    };
+    localStorage.setItem("user", JSON.stringify(acceptedUser));
+    setPendingTermsUser(null);
+    setUser(acceptedUser);
+    setActivePage("Home Feed");
+  }
+
+  function clearLocalSession() {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
 
     setUser(null);
+    setPendingTermsUser(null);
     setActivePage("Home Feed");
     setMobileMenuOpen(false);
     setNotificationsOpen(false);
@@ -1127,8 +1221,43 @@ function App() {
     setNotificationConversationId("");
   }
 
+  function handleLogout() {
+    apiRequest("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    clearLocalSession();
+  }
+
+  async function handleTermsDecline() {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+    let notice =
+      "You have been signed out. Email delivery could not be confirmed; log in to review the current Terms.";
+    try {
+      const data = await apiRequest("/api/auth/decline-terms", {
+        method: "POST",
+        signal: controller.signal,
+      });
+      notice = data.emailSent
+        ? "A Terms review link was sent to your registered email. Log in and actively accept the current Terms to continue."
+        : "You have been signed out, but we couldn't confirm email delivery. Log in to review the current Terms; access remains restricted until you accept.";
+    } catch {
+      notice =
+        "You have been signed out locally, but the logout request and email delivery could not be confirmed. Log in to review the current Terms.";
+    } finally {
+      clearTimeout(timeoutId);
+      setAuthNotice(notice);
+      clearLocalSession();
+    }
+  }
+
   async function saveProfileSettings(event) {
     event.preventDefault();
+    const displayNameError = validateDisplayName(
+      new FormData(event.currentTarget).get("name"),
+    );
+    if (displayNameError) {
+      setProfileError(displayNameError);
+      return;
+    }
     setProfileSaving(true);
     setProfileError("");
     setProfileNotice("");
@@ -1137,6 +1266,7 @@ function App() {
     delete body.discoverable;
     delete body.profileVisibility;
     delete body.defaultPostVisibility;
+    body.name = normalizeDisplayName(body.name);
     body.privacy = {
       discoverable: formData.get("discoverable") === "on",
       profileVisibility: formData.get("profileVisibility"),
@@ -1942,8 +2072,18 @@ function App() {
     ["Completed sales", sellerOrders.filter((order) => order.status === "COMPLETED").length],
   ];
 
+  if (pendingTermsUser) {
+    return (
+      <TermsAcceptance
+        user={pendingTermsUser}
+        onAccepted={handleTermsAccepted}
+        onDecline={handleTermsDecline}
+      />
+    );
+  }
+
   if (!user) {
-    return <Auth onLogin={handleLogin} />;
+    return <Auth onLogin={handleLogin} notice={authNotice} />;
   }
 
   const fullName = user.name || "Student";
@@ -1984,8 +2124,8 @@ function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-50 border-b border-slate-200 bg-white">
+    <div className="min-h-screen bg-canvas text-slate-900">
+      <header className="sticky top-0 z-50 border-b border-slate-200 bg-white/95 shadow-sm backdrop-blur">
         <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-1 px-2 sm:gap-4 sm:px-6">
           <div className="flex min-w-0 shrink items-center gap-1 sm:shrink-0 sm:gap-2">
             <button
@@ -2056,8 +2196,8 @@ function App() {
               title="VibeCheck"
               className={`hidden rounded-xl p-2.5 transition sm:flex ${
                 activePage === "Campus Match"
-                  ? "bg-pink-50 text-pink-600"
-                  : "text-slate-600 hover:bg-pink-50 hover:text-pink-600"
+                  ? "bg-blue-50 text-blue-700"
+                  : "text-slate-600 hover:bg-blue-50 hover:text-blue-700"
               }`}
             >
               <Heart size={21} />
@@ -2257,10 +2397,10 @@ function App() {
                   className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-sm font-medium transition ${
                     isActive
                       ? item.highlight
-                        ? "bg-pink-600 text-white shadow-md shadow-pink-100"
+                        ? "bg-blue-800 text-white shadow-md shadow-blue-100"
                         : "bg-blue-700 text-white shadow-md shadow-blue-100"
                       : item.highlight
-                        ? "text-pink-600 hover:bg-pink-50"
+                        ? "text-blue-700 hover:bg-blue-50"
                         : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                   }`}
                 >
@@ -2337,7 +2477,7 @@ function App() {
           </p>
         </aside>
 
-        <main className="min-w-0 px-4 py-6 pb-28 sm:px-6 lg:px-8 lg:pb-28">
+        <main className="min-w-0 px-4 py-6 pb-28 sm:px-6 lg:px-8 lg:pb-8">
           <div className="mb-6 md:hidden">
             <GlobalSearch onSelect={selectSearchResult} onProfile={openUserProfile} />
           </div>
@@ -2361,9 +2501,13 @@ function App() {
                   ? "Find local services, businesses, and essentials around your campus."
                   : activePage === "Campus Match"
                     ? "Discover students who share your interests."
+                    : activePage === "Study Centre"
+                      ? "Share campus resources and get AI-powered help with your studies."
                     : `Explore ${activePage.toLowerCase()} on Campus Connect.`}
             </p>
           </div>
+
+          {activePage === "Study Centre" && <StudyCentre user={user} onProfile={openUserProfile} />}
 
           {activePage === "Campus Services" && (
             <CampusServices
@@ -2398,7 +2542,7 @@ function App() {
           )}
 
           {activePage === "Admin Dashboard" && (
-            <AdminDashboard />
+            <AdminDashboard onProfile={openUserProfile} />
           )}
 
           {activePage === "Discover Students" && (
@@ -2409,7 +2553,7 @@ function App() {
 
           {activePage === "Campus Match" && (
             <section className="space-y-6">
-              <div className="overflow-hidden rounded-3xl bg-gradient-to-br from-pink-600 via-rose-500 to-purple-700 p-6 text-white sm:p-8">
+              <div className="overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-blue-950 to-blue-800 p-6 text-white sm:p-8">
                 <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
                   <div>
                     <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">
@@ -2421,7 +2565,7 @@ function App() {
                       Meet your kind of people ❤️
                     </h3>
 
-                    <p className="mt-3 max-w-xl text-sm leading-6 text-pink-50">
+                    <p className="mt-3 max-w-xl text-sm leading-6 text-blue-100">
                       Discover students with similar interests, make new
                       friends, and explore meaningful connections across
                       Nigerian campuses.
@@ -2502,7 +2646,7 @@ function App() {
                       }
                       maxLength={340}
                       placeholder="e.g. football, music, volunteering"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-3 text-sm outline-none focus:border-pink-400 focus:ring-2 focus:ring-pink-100"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                     />
                   </label>
                   {matchEnabled ? (
@@ -2511,7 +2655,7 @@ function App() {
                         type="button"
                         disabled={matchPreferencesSaving}
                         onClick={() => saveVibeCheckPreferences(true)}
-                        className="rounded-xl bg-pink-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-pink-700 disabled:opacity-60"
+                        className="rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800 disabled:opacity-60"
                       >
                         {matchPreferencesSaving ? "Saving..." : "Save interests"}
                       </button>
@@ -2546,7 +2690,7 @@ function App() {
                         type="button"
                         disabled={!matchConsentAccepted || matchPreferencesSaving}
                         onClick={() => saveVibeCheckPreferences(true)}
-                        className="mt-4 rounded-xl bg-pink-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="mt-4 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {matchPreferencesSaving ? "Joining..." : "Opt in"}
                       </button>
@@ -2556,11 +2700,11 @@ function App() {
               )}
 
               {matchEnabled && matchConnections.length > 0 && (
-                <div className="rounded-2xl border border-pink-200 bg-pink-50 p-5">
-                  <h3 className="font-extrabold text-pink-950">
+                <div className="rounded-2xl border border-blue-200 bg-blue-50 p-5">
+                  <h3 className="font-extrabold text-blue-950">
                     Your mutual connections
                   </h3>
-                  <p className="mt-1 text-sm text-pink-800">
+                  <p className="mt-1 text-sm text-blue-800">
                     You and these students have both liked each other.
                   </p>
                   <div className="mt-4 flex flex-wrap gap-3">
@@ -2576,7 +2720,7 @@ function App() {
                             className="h-8 w-8 rounded-full object-cover"
                           />
                         ) : (
-                          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-pink-100 font-bold text-pink-700">
+                          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-100 font-bold text-blue-700">
                             {profile.name
                               .split(" ")
                               .map((part) => part[0])
@@ -2615,7 +2759,7 @@ function App() {
                       onChange={(event) =>
                         setMatchCampusFilter(event.target.value)
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-pink-400 focus:ring-2 focus:ring-pink-100"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                     >
                       <option value="">All campuses</option>
                       {matchCampuses.map((campus) => (
@@ -2641,7 +2785,7 @@ function App() {
                         setMatchInterestFilter(event.target.value)
                       }
                       placeholder="e.g. Technology, Music..."
-                      className="w-full rounded-xl border border-slate-200 px-3 py-3 text-sm outline-none focus:border-pink-400 focus:ring-2 focus:ring-pink-100"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                     />
                   </div>
                 </div>
@@ -2655,42 +2799,12 @@ function App() {
                     className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-md"
                   >
                     <div className="flex items-center gap-4 border-b border-slate-100 p-5">
-                      {profile.avatar ? (
-                        <img
-                          src={profile.avatar}
-                          alt=""
-                          className="h-16 w-16 shrink-0 rounded-2xl object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-pink-100 text-xl font-extrabold text-pink-700">
-                          {profile.name
-                            .split(" ")
-                            .map((part) => part[0])
-                            .slice(0, 2)
-                            .join("")
-                            .toUpperCase()}
-                        </div>
-                      )}
-
-                      <div className="min-w-0 flex-1">
-                        <h3 className="text-lg font-extrabold">
-                          {profile.name}
-                        </h3>
-
-                        {profile.department && (
-                          <p className="mt-1 text-sm text-slate-500">
-                            {profile.department}
-                          </p>
-                        )}
-
-                        {profile.level && (
-                          <p className="mt-1 text-xs text-slate-400">
-                            {profile.level}
-                          </p>
-                        )}
-                      </div>
-
-                      <Heart className="shrink-0 text-pink-500" size={22} />
+                      <UserCard
+                        variant="identity"
+                        user={profile}
+                        onOpen={() => openUserProfile(profile.id || profile._id)}
+                      />
+                      <Heart className="shrink-0 text-blue-600" size={22} aria-hidden="true" />
                     </div>
 
                     <div className="p-5">
@@ -2711,7 +2825,7 @@ function App() {
                         {profile.interests.map((interest) => (
                           <span
                             key={interest}
-                            className="rounded-full bg-pink-50 px-3 py-1.5 text-xs font-semibold text-pink-700"
+                            className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700"
                           >
                             {interest}
                           </span>
@@ -2731,7 +2845,7 @@ function App() {
                         <button
                           disabled={matchActionLoading === profile.id}
                           onClick={() => handleLikeProfile(profile.id)}
-                          className="flex items-center justify-center gap-2 rounded-xl bg-pink-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-pink-700 disabled:opacity-60"
+                          className="flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-bold text-white transition hover:bg-blue-800 disabled:opacity-60"
                         >
                           <Heart size={17} />
                           {matchActionLoading === profile.id
@@ -2828,7 +2942,7 @@ function App() {
                 !matchError &&
                 matchProfiles.length === 0 && (
                 <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
-                  <Heart size={36} className="mx-auto text-pink-400" />
+                  <Heart size={36} className="mx-auto text-blue-400" />
 
                   <h3 className="mt-3 font-extrabold">No profiles found</h3>
 
@@ -2839,7 +2953,7 @@ function App() {
 
                   <button
                     onClick={resetMatchDiscovery}
-                    className="mt-4 rounded-xl bg-pink-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-pink-700"
+                    className="mt-4 rounded-xl bg-blue-700 px-5 py-3 text-sm font-bold text-white transition hover:bg-blue-800"
                   >
                     Refresh discovery
                   </button>
@@ -3726,6 +3840,50 @@ function App() {
             </section>
           )}
 
+          {activePage === "Campus News" && (
+            <section className="space-y-5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xl font-extrabold">Campus updates</h3>
+                  <p className="mt-1 text-sm text-slate-500">Official announcements and news from your campus administration.</p>
+                </div>
+              </div>
+              {campusNewsError && <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800">{campusNewsError}</p>}
+              {campusNewsLoading ? (
+                <p className="py-10 text-center text-sm text-slate-500">Loading campus news...</p>
+              ) : campusNews.length === 0 ? (
+                <div className="rounded-3xl border border-slate-200 bg-white p-8 text-center">
+                  <Newspaper size={36} className="mx-auto text-slate-400" />
+                  <p className="mt-3 font-bold">No campus news yet</p>
+                  <p className="mt-1 text-sm text-slate-500">Published announcements will appear here.</p>
+                </div>
+              ) : (
+                <div className="grid gap-5 lg:grid-cols-2">
+                  {campusNews.map((item) => (
+                    <article key={item._id} className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+                      {item.image && <img src={item.image} alt="" className="h-52 w-full object-cover" />}
+                      <div className="p-5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700">{item.category || "General Announcements"}</span>
+                          <span className="text-xs text-slate-500">{item.createdAt ? new Date(item.createdAt).toLocaleString() : "Date unavailable"}</span>
+                        </div>
+                        <h3 className="mt-3 text-xl font-extrabold text-slate-900">{item.title}</h3>
+                        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{item.content}</p>
+                        {item.author?._id || item.author?.id ? (
+                          <button type="button" onClick={() => openUserProfile(item.author)} className="mt-4 block text-xs font-semibold text-slate-600 hover:text-blue-700 hover:underline">
+                            Published by {item.author?.name || "Student"}
+                          </button>
+                        ) : (
+                          <p className="mt-4 text-xs font-semibold text-slate-500">Published by {item.author?.name || "Campus administration"}</p>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           {activePage === "Settings" && (
             <section className="space-y-5">
               <header>
@@ -3746,7 +3904,7 @@ function App() {
                     </div>
                     <span id="username-help" className="mt-1 block text-xs text-slate-500">3–24 letters, numbers, periods, or underscores.</span>
                   </label>
-                  <label><span className="mb-1.5 block text-sm font-semibold">Full name</span><input name="name" required maxLength={80} defaultValue={user.name || ""} className="w-full rounded-xl border border-slate-200 px-4 py-3" /></label>
+                  <label><span className="mb-1.5 block text-sm font-semibold">Full name</span><input name="name" required minLength={2} maxLength={80} defaultValue={user.name || ""} className="w-full rounded-xl border border-slate-200 px-4 py-3" /></label>
                   <label><span className="mb-1.5 block text-sm font-semibold">Phone number</span><input name="phone" type="tel" maxLength={30} defaultValue={user.profile?.phone || ""} className="w-full rounded-xl border border-slate-200 px-4 py-3" /></label>
                   <label><span className="mb-1.5 block text-sm font-semibold">Department</span><input name="department" maxLength={100} defaultValue={user.profile?.department || ""} className="w-full rounded-xl border border-slate-200 px-4 py-3" /></label>
                   <label><span className="mb-1.5 block text-sm font-semibold">Level</span><input name="level" maxLength={50} defaultValue={user.profile?.level || ""} className="w-full rounded-xl border border-slate-200 px-4 py-3" /></label>
@@ -3838,6 +3996,7 @@ function App() {
             activePage !== "Messages" &&
             activePage !== "Admin Dashboard" &&
             activePage !== "Discover Students" &&
+            activePage !== "Study Centre" &&
             activePage !== "Profile" &&
             activePage !== "Settings" &&
             activePage !== "Marketplace" && (
@@ -4235,9 +4394,9 @@ function App() {
 
               <button
                 onClick={() => setActivePage("Campus Match")}
-                className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-pink-50"
+                className="flex w-full items-center gap-3 rounded-xl p-3 text-left hover:bg-blue-50"
               >
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-pink-50 text-pink-600">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
                   <Heart size={19} />
                 </div>
 
@@ -4254,7 +4413,7 @@ function App() {
         </aside>
       </div>
 
-      <nav className="mobile-bottom-navigation fixed bottom-0 left-0 right-0 z-50 border-t border-slate-200 bg-white/95 shadow-lg backdrop-blur-md">
+      <nav className="mobile-bottom-navigation fixed bottom-0 left-0 right-0 z-50 border-t border-slate-200 bg-white/95 shadow-lg backdrop-blur-md lg:hidden">
         <div className="mx-auto flex max-w-7xl items-center justify-between overflow-x-auto px-1 sm:px-4">
           {bottomNavigation.map((item) => {
             const Icon = item.icon;
@@ -4336,7 +4495,15 @@ function App() {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-bold uppercase tracking-wide text-blue-700">{selectedSearchResult.type}</p>
-                <h2 id="search-result-title" className="mt-1 text-xl font-extrabold">{selectedSearchResult.type === "posts" ? `Post by ${selectedSearchResult.item.name}` : selectedSearchResult.item.name || selectedSearchResult.item.title || "Search result"}</h2>
+                <h2 id="search-result-title" className="mt-1 text-xl font-extrabold">
+                  {selectedSearchResult.type === "posts" ? (
+                    <>Post by {selectedSearchResult.item.author?._id ? (
+                      <button type="button" onClick={() => openUserProfile(selectedSearchResult.item.author)} className="hover:text-blue-700 hover:underline">
+                        {selectedSearchResult.item.name}
+                      </button>
+                    ) : selectedSearchResult.item.name}</>
+                  ) : selectedSearchResult.item.name || selectedSearchResult.item.title || "Search result"}
+                </h2>
               </div>
               <button type="button" onClick={() => setSelectedSearchResult(null)} aria-label="Close search result" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20} /></button>
             </div>

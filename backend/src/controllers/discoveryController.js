@@ -130,11 +130,7 @@ export const getPublicProfile = async (req, res) => {
       user,
       Boolean(viewerFollows),
     );
-    if (
-      !canViewFullProfile &&
-      (user.privacy?.profileVisibility !== "private" ||
-        user.privacy?.discoverable === false)
-    ) {
+    if (!canViewFullProfile) {
       return res.status(404).json({ message: "This profile isn't available." });
     }
     const [institution, followState, followersCount, followingCount] =

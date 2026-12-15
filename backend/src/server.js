@@ -9,20 +9,33 @@ import User from "./models/User.js";
 import groupChatService from "./services/groupChatService.js";
 import directMessageSocketService from "./services/directMessageSocketService.js";
 import Conversation from "./models/Conversation.js";
+import Broadcast from "./models/Broadcast.js";
+import BroadcastEmailDelivery from "./models/BroadcastEmailDelivery.js";
+import { processBroadcastEmailBatch, startBroadcastEmailWorker } from "./services/broadcastEmailWorker.js";
+import { getSocketAuthorizationError } from "./services/socketAuthorization.js";
+import { getConfiguredWebOrigins, isAllowedWebOrigin } from "./config/webOrigins.js";
 
 const PORT = process.env.PORT || 5000;
 
 await connectDB();
+await Promise.all([Broadcast.init(), BroadcastEmailDelivery.init()]);
 
 const server = http.createServer(app);
 
+const socketOrigins = getConfiguredWebOrigins();
+
 const io = new Server(server, {
   cors: {
-    origin: "*",
+    origin(origin, callback) {
+      if (isAllowedWebOrigin(origin, socketOrigins)) return callback(null, true);
+      return callback(new Error("Origin is not allowed"));
+    },
+    credentials: true,
   },
 });
 
 app.set("io", io);
+app.set("processBroadcastEmails", processBroadcastEmailBatch);
 
 const activeSocketCounts = new Map();
 const syncPresence = async (userId) => {
@@ -75,6 +88,9 @@ io.use(async (socket, next) => {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!Number.isFinite(decoded.exp)) {
+      return next(new Error("Authentication token expiry is required"));
+    }
 
     const user = await User.findById(decoded.id);
 
@@ -95,6 +111,7 @@ io.use(async (socket, next) => {
     }
 
     socket.user = user;
+    socket.authExpiresAt = decoded.exp * 1000;
 
     next();
   } catch (error) {
@@ -102,9 +119,31 @@ io.use(async (socket, next) => {
   }
 });
 
-io.on("connection", (socket) => {
-  console.log("Socket connected:", socket.id);
+io.use((socket, next) => {
+  socket.use(async (packet, packetNext) => {
+    try {
+      const currentUser = await User.findById(socket.user._id)
+        .select("tokenVersion emailVerified isRestricted");
+      const authorizationError = getSocketAuthorizationError({
+        tokenExpiresAt: socket.authExpiresAt,
+        currentTime: Date.now(),
+        currentUser,
+        tokenVersion: socket.user.tokenVersion || 0,
+      });
+      if (authorizationError) {
+        socket.disconnect(true);
+        return packetNext(new Error(authorizationError));
+      }
+      return packetNext();
+    } catch {
+      socket.disconnect(true);
+      return packetNext(new Error("Socket authorization could not be verified"));
+    }
+  });
+  next();
+});
 
+io.on("connection", (socket) => {
   const userId = socket.user._id.toString();
   const connectionCount = activeSocketCounts.get(userId) || 0;
   activeSocketCounts.set(userId, connectionCount + 1);
@@ -116,7 +155,6 @@ io.on("connection", (socket) => {
   directMessageSocketService(io, socket);
 
   socket.on("disconnect", () => {
-    console.log("Socket disconnected:", socket.id);
     const remaining = (activeSocketCounts.get(userId) || 1) - 1;
     if (remaining > 0) {
       activeSocketCounts.set(userId, remaining);
@@ -128,5 +166,5 @@ io.on("connection", (socket) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Campus Connect server running on port ${PORT}`);
+  startBroadcastEmailWorker();
 });

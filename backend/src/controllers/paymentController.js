@@ -2,14 +2,17 @@ import crypto from "crypto";
 import nodemailer from "nodemailer";
 
 import MarketplaceListing from "../models/MarketplaceListing.js";
+import Dispute from "../models/Dispute.js";
 import Order from "../models/Order.js";
 import Payment from "../models/Payment.js";
 import User from "../models/User.js";
 import {
+  getFlutterwaveRefund,
   initializeFlutterwaveCheckout,
   isValidFlutterwaveWebhook,
   verifyFlutterwaveTransaction,
 } from "../services/flutterwaveService.js";
+import { isProviderRefundComplete } from "../services/refundService.js";
 
 const OTP_EXPIRY_MINUTES = 30;
 
@@ -122,6 +125,7 @@ const finishSuccessfulPayment = async ({ payment, transaction, buyer }) => {
   });
   if (!order) {
     claimedPayment.status = "SUCCESS";
+    claimedPayment.activeAttempt = false;
     claimedPayment.paidAt = transaction.created_at
       ? new Date(transaction.created_at)
       : new Date();
@@ -180,6 +184,7 @@ const finishSuccessfulPayment = async ({ payment, transaction, buyer }) => {
   }
 
   claimedPayment.status = "SUCCESS";
+  claimedPayment.activeAttempt = false;
   claimedPayment.paidAt = paidAt;
   await claimedPayment.save();
 
@@ -244,6 +249,7 @@ const verifyAndProcessFlutterwavePayment = async ({
         {
           $set: {
             status: "FAILED",
+            activeAttempt: false,
             failedAt: new Date(),
             providerTransactionId: String(transaction.id),
             verificationDetails: {
@@ -327,15 +333,17 @@ export const initializePayment = async (req, res) => {
     const existing = await Payment.findOne({
       order: order._id,
       provider: "FLUTTERWAVE",
-      status: "PENDING",
-      authorizationUrl: { $type: "string" },
+      activeAttempt: true,
     }).sort({ createdAt: -1 });
-    if (existing?.authorizationUrl) {
+    if (existing?.status === "PENDING" && existing.authorizationUrl) {
       return res.json({
         message: "Payment already initialized.",
         payment: safePayment(existing),
         checkoutUrl: existing.authorizationUrl,
       });
+    }
+    if (existing) {
+      return res.status(409).json({ message: "A payment attempt is already being initialized or verified." });
     }
 
     const reference = `CC-FLW-${crypto.randomUUID()}`;
@@ -347,6 +355,7 @@ export const initializePayment = async (req, res) => {
       reference,
       provider: "FLUTTERWAVE",
       providerReference: reference,
+      activeAttempt: true,
     });
 
     try {
@@ -378,6 +387,7 @@ export const initializePayment = async (req, res) => {
       await payment.save();
     } catch (error) {
       payment.status = "FAILED";
+      payment.activeAttempt = false;
       payment.failedAt = new Date();
       await payment.save();
       console.error("Flutterwave checkout initialization failed", {
@@ -398,6 +408,9 @@ export const initializePayment = async (req, res) => {
     console.error("Payment initialization failed", {
       code: error.code || "PAYMENT_INITIALIZATION_ERROR",
     });
+    if (error.code === 11000) {
+      return res.status(409).json({ message: "A payment attempt for this order is already active. Refresh the order and retry." });
+    }
     return res.status(500).json({ message: "Failed to initialize payment." });
   }
 };
@@ -472,6 +485,114 @@ export const getPaymentByReference = async (req, res) => {
   }
 };
 
+export const isPaymentPartyInAdminScope = (order, admin) => {
+  if (!order || !admin) return false;
+  return [order.buyer, order.seller].some((user) =>
+    String(user?.institution) === String(admin.institution) &&
+    String(user?.campus) === String(admin.campus)
+  );
+};
+
+export const verifyFlutterwaveRefund = async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.paymentId)) {
+    return res.status(400).json({ message: "Invalid payment ID." });
+  }
+  try {
+    const payment = await Payment.findById(req.params.paymentId);
+    if (!payment || payment.provider !== "FLUTTERWAVE") {
+      return res.status(404).json({ message: "Flutterwave payment not found." });
+    }
+    const scopedOrder = await Order.findById(payment.order)
+      .select("buyer seller")
+      .populate("buyer", "institution campus")
+      .populate("seller", "institution campus");
+    if (!scopedOrder) {
+      return res.status(404).json({ message: "The associated order was not found." });
+    }
+    const inAdminScope = isPaymentPartyInAdminScope(scopedOrder, req.user);
+    if (!inAdminScope) {
+      return res.status(404).json({ message: "Flutterwave payment not found." });
+    }
+    if (payment.refundStatus !== "PENDING" || !payment.refundProviderId) {
+      return res.status(409).json({ message: "This payment has no pending Flutterwave refund." });
+    }
+
+    const refund = await getFlutterwaveRefund(payment.refundProviderId);
+    const expectedTransactionId = String(payment.providerTransactionId || "");
+    const refundTransactionId = String(refund.transaction_id || refund.tx_id || "");
+    const refundedAmount = Number(refund.amount_refunded ?? refund.AmountRefunded);
+    if (
+      !refundTransactionId ||
+      refundTransactionId !== expectedTransactionId ||
+      !Number.isFinite(refundedAmount) ||
+      Math.round(refundedAmount * 100) !== Math.round(Number(payment.refundAmount) * 100)
+    ) {
+      return res.status(409).json({ message: "The Flutterwave refund does not match the recorded payment." });
+    }
+
+    const providerStatus = String(refund.status || "").toLowerCase();
+    if (isProviderRefundComplete("FLUTTERWAVE", providerStatus)) {
+      const order = await Order.findOne({
+        _id: payment.order,
+        paymentStatus: "REFUND_PENDING",
+        status: "DISPUTED",
+      });
+      if (!order) {
+        return res.status(409).json({ message: "The order state changed; review the refund with support." });
+      }
+      payment.status = "REFUNDED";
+      payment.refundStatus = "PROCESSED";
+      order.paymentStatus = "REFUNDED";
+      order.status = "REFUNDED";
+      order.sellerPayoutStatus = "REFUNDED";
+      const dispute = await Dispute.findOne({ order: order._id });
+      if (dispute && !["RESOLVED_BUYER", "RESOLVED_SELLER", "CLOSED"].includes(dispute.status)) {
+        dispute.status = "RESOLVED_BUYER";
+        dispute.refundAmount = payment.refundAmount;
+        dispute.resolvedBy = req.user._id;
+        dispute.resolvedAt = new Date();
+        dispute.resolutionNote = dispute.resolutionNote || "Flutterwave confirmed the refund.";
+      }
+      await Promise.all([
+        payment.save(),
+        order.save(),
+        ...(dispute ? [dispute.save()] : []),
+      ]);
+      return res.json({
+        message: "Flutterwave confirmed the refund; the order and dispute are resolved.",
+        payment: safePayment(payment),
+      });
+    }
+
+    if (["failed", "error", "cancelled", "canceled"].includes(providerStatus)) {
+      const order = await Order.findOne({ _id: payment.order, status: "DISPUTED" });
+      payment.status = "SUCCESS";
+      payment.refundStatus = "FAILED";
+      if (order) {
+        order.paymentStatus = "PAID";
+        order.status = "DISPUTED";
+        order.sellerPayoutStatus = "ON_HOLD";
+      }
+      await Promise.all([payment.save(), ...(order ? [order.save()] : [])]);
+      return res.json({
+        message: "Flutterwave reports that the refund failed. The order remains disputed and funds are on hold.",
+        payment: safePayment(payment),
+      });
+    }
+
+    return res.status(202).json({
+      message: "The refund is still being processed by Flutterwave.",
+      refundStatus: providerStatus || "PENDING",
+    });
+  } catch (error) {
+    console.error("Flutterwave refund verification failed:", {
+      code: error.code || "FLUTTERWAVE_REFUND_LOOKUP_ERROR",
+      statusCode: error.statusCode,
+    });
+    return res.status(502).json({ message: "Could not verify the Flutterwave refund." });
+  }
+};
+
 export const handleFlutterwaveWebhook = async (req, res) => {
   const signature = req.get("verif-hash");
   if (!isValidFlutterwaveWebhook(signature)) {
@@ -516,6 +637,7 @@ export const handleFlutterwaveWebhook = async (req, res) => {
         {
           $set: {
             status: "FAILED",
+            activeAttempt: false,
             failedAt: new Date(),
             providerTransactionId: String(transaction.id),
             verificationDetails: {

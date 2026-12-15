@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import mongoose from "mongoose";
+import User from "../src/models/User.js";
+import { register } from "../src/controllers/authController.js";
 import {
   changePassword,
   requestEmailChange,
@@ -53,12 +56,83 @@ test("username generation retries when a candidate is already registered", async
 });
 
 test("profile updates reject attempts to change protected account fields", async () => {
-  const res = responseStub();
-  await updateProfile(
-    { user: { _id: "student-id" }, body: { role: "admin" } },
-    res,
-  );
-  assert.equal(res.statusCode, 400);
+  for (const body of [
+    { role: "admin" },
+    { isVerifiedStudent: true },
+    { isRestricted: false },
+  ]) {
+    const res = responseStub();
+    await updateProfile({ user: { _id: "student-id" }, body }, res);
+    assert.equal(res.statusCode, 400);
+  }
+});
+
+test("registration rejects emoji and decorative display names before database writes", async () => {
+  for (const name of ["Student 😀", "𝓢tudent", "Student<script>"]) {
+    const res = responseStub();
+    await register({
+      body: {
+        name,
+        email: "student@example.test",
+        password: "securepassword",
+        institution: "institution-id",
+        campus: "campus-id",
+      },
+    }, res);
+    assert.equal(res.statusCode, 400);
+    assert.match(res.body.message, /Display name/);
+  }
+});
+
+test("User model rejects invalid display names even outside the profile controller", async () => {
+  for (const name of ["Student 😀", "𝓢tudent", "Student<script>"]) {
+    const user = new User({
+      name,
+      email: "student@example.test",
+      password: "securepassword",
+      institution: new mongoose.Types.ObjectId(),
+      campus: new mongoose.Types.ObjectId(),
+    });
+    await assert.rejects(user.validate(), (error) => Boolean(error.errors.name));
+  }
+});
+
+test("profile edits normalize unique usernames and reject emoji usernames", async (context) => {
+  const savedUser = {
+    _id: "student-id",
+    name: "Student User",
+    username: "studentuser",
+    email: "student@example.test",
+    institution: "institution-id",
+    campus: "campus-id",
+    profile: {},
+    privacy: {},
+    save: async () => {},
+  };
+  context.mock.method(User, "findById", async () => savedUser);
+  context.mock.method(User, "exists", async () => null);
+
+  const invalid = responseStub();
+  await updateProfile({
+    user: { _id: savedUser._id },
+    body: { username: "student😀" },
+  }, invalid);
+  assert.equal(invalid.statusCode, 400);
+
+  const invalidDisplayName = responseStub();
+  await updateProfile({
+    user: { _id: savedUser._id },
+    body: { name: "Student 🎓" },
+  }, invalidDisplayName);
+  assert.equal(invalidDisplayName.statusCode, 400);
+
+  const valid = responseStub();
+  await updateProfile({
+    user: { _id: savedUser._id },
+    body: { username: "  CAMPUS.USER  " },
+  }, valid);
+  assert.equal(valid.statusCode, 200);
+  assert.equal(savedUser.username, "campus.user");
 });
 
 test("password changes require matching and sufficiently strong new passwords", async () => {

@@ -6,10 +6,16 @@ import VibeCheckInteraction from "../models/VibeCheckInteraction.js";
 import {
   loadAuthorizedConversation,
   canSendInConversation,
+  isVerifiedMessagingAccount,
   MessagingError,
   persistDirectMessage,
 } from "../services/directMessageService.js";
 import { safelyCreateNotification } from "../services/notificationService.js";
+import cloudinary from "../config/cloudinary.js";
+import {
+  createPrivateImageAccessUrl,
+  uploadImageBuffer,
+} from "../services/cloudinaryImageUpload.js";
 
 const getMessagingBlock = (firstUserId, secondUserId) =>
   VibeCheckInteraction.exists({
@@ -113,6 +119,12 @@ export const startConversation = async (req, res) => {
     if (sender.role !== "student" || receiver.role !== "student") {
       return res.status(404).json({
         message: "Student not found",
+      });
+    }
+
+    if (!isVerifiedMessagingAccount(sender)) {
+      return res.status(403).json({
+        message: "Paid verified user required.",
       });
     }
 
@@ -373,12 +385,28 @@ export const reportConversation = async (req, res) => {
 };
 
 export const sendDirectMessage = async (req, res) => {
+  let uploadedImage;
+  let messagePersisted = false;
   try {
     const { conversationId } = req.params;
     const { conversation, receiverId } = await loadAuthorizedConversation(
       conversationId,
       req.user._id,
     );
+    const existingMessage = typeof req.body?.clientMessageId === "string"
+      ? await DirectMessage.findOne({
+          conversation: conversation._id,
+          sender: req.user._id,
+          clientMessageId: req.body.clientMessageId,
+        }).select("_id")
+      : null;
+    if (req.file && !existingMessage) {
+      uploadedImage = await uploadImageBuffer(
+        req.file,
+        "campus-connect/messages",
+        { privateAsset: true },
+      );
+    }
     const hasRequestMessage = conversation.status === "PENDING"
       ? Boolean(await DirectMessage.exists({
           conversation: conversation._id,
@@ -402,14 +430,34 @@ export const sendDirectMessage = async (req, res) => {
         "You can send one introductory message with a request; further messages require acceptance.",
       );
     }
-    const populatedMessage = await persistDirectMessage({
-      conversation,
-      senderId: req.user._id,
-      receiverId,
-      content: req.body?.message,
-      clientMessageId: req.body?.clientMessageId,
-      isRequestMessage: conversation.status === "PENDING",
-    });
+    const populatedMessage = existingMessage
+      ? await DirectMessage.findById(existingMessage._id)
+        .select("+imagePublicId +imageFormat +imageDeliveryType")
+        .populate(
+          "sender",
+          "name profile.avatar",
+        )
+      : await persistDirectMessage({
+          conversation,
+          senderId: req.user._id,
+          receiverId,
+          content: req.body?.message,
+          clientMessageId: req.body?.clientMessageId,
+          isRequestMessage: conversation.status === "PENDING",
+          imageUrl: uploadedImage?.url || "",
+          imagePublicId: uploadedImage?.publicId || "",
+          imageFormat: uploadedImage?.format || "",
+          imageDeliveryType: uploadedImage?.deliveryType || "upload",
+        });
+    messagePersisted = true;
+    const responseMessage = populatedMessage.toObject();
+    responseMessage.imageUrl = responseMessage.messageType === "IMAGE" &&
+      responseMessage.imageDeliveryType === "authenticated"
+      ? createPrivateImageAccessUrl(responseMessage.imagePublicId, responseMessage.imageFormat)
+      : "";
+    delete responseMessage.imagePublicId;
+    delete responseMessage.imageFormat;
+    delete responseMessage.imageDeliveryType;
 
     const io = req.app.get("io");
     await safelyCreateNotification({
@@ -426,7 +474,7 @@ export const sendDirectMessage = async (req, res) => {
         : populatedMessage._id,
     });
     if (io) {
-      const payload = { conversationId, message: populatedMessage };
+      const payload = { conversationId, message: responseMessage };
       io.to(`conversation:${conversationId}`).emit("dm:new", payload);
       io.to(`user:${receiverId}`).emit("dm:new", payload);
       io.to(`user:${req.user._id}`).emit("dm:preview", payload);
@@ -434,11 +482,20 @@ export const sendDirectMessage = async (req, res) => {
 
     return res.status(201).json({
       message: "Message sent",
-      data: populatedMessage,
+      data: responseMessage,
     });
   } catch (error) {
     if (error instanceof MessagingError) {
+      if (uploadedImage?.publicId && !messagePersisted) {
+        await cloudinary.uploader.destroy(uploadedImage.publicId, { resource_type: "image" });
+      }
       return res.status(error.status).json({ message: error.message });
+    }
+    if (uploadedImage?.publicId && !messagePersisted) {
+      await cloudinary.uploader.destroy(uploadedImage.publicId, { resource_type: "image" });
+    }
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
     }
     console.error("Send direct message error:", error.message);
     return res.status(500).json({ message: "Failed to send message" });
@@ -496,13 +553,23 @@ export const getConversationMessages = async (req, res) => {
       { $set: { isRead: true } },
     );
     const messages = await DirectMessage.find({ conversation: conversationId })
-      .select("conversation sender receiver message messageType isRead createdAt clientMessageId")
+      .select("conversation sender receiver message messageType imageUrl imagePublicId imageFormat imageDeliveryType isRead createdAt clientMessageId")
       .populate("sender", "name username profile.avatar")
       .sort({ createdAt: -1 })
       .limit(200)
       .lean();
 
-    const result = messages.reverse();
+    const result = messages.reverse().map((message) => {
+      const safeMessage = { ...message };
+      safeMessage.imageUrl = message.messageType === "IMAGE" &&
+        message.imageDeliveryType === "authenticated" && message.imagePublicId
+        ? createPrivateImageAccessUrl(message.imagePublicId, message.imageFormat)
+        : "";
+      delete safeMessage.imagePublicId;
+      delete safeMessage.imageFormat;
+      delete safeMessage.imageDeliveryType;
+      return safeMessage;
+    });
     const io = req.app.get("io");
     if (io && unreadMessages.modifiedCount) {
       const payload = { conversationId, readerId: req.user._id };

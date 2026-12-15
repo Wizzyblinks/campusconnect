@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
+  BellRing,
   CreditCard,
   Newspaper,
   ShoppingBag,
@@ -11,6 +12,7 @@ import {
 import { apiRequest } from "./services/api.js";
 import { CampusServicesAdmin } from "./CampusServices.jsx";
 import campusConnectLogo from "./assets/cclogo.jpeg";
+import AdminBroadcasts from "./AdminBroadcasts.jsx";
 
 const sections = [
   { id: "Overview", icon: Activity },
@@ -18,6 +20,7 @@ const sections = [
   { id: "Seller applications", icon: Store },
   { id: "Campus Services", icon: Store },
   { id: "Campus News", icon: Newspaper },
+  { id: "Broadcast notifications", icon: BellRing },
   { id: "Content moderation", icon: ShieldAlert },
   { id: "Reports", icon: ShieldAlert },
   { id: "Disputes", icon: ShoppingBag },
@@ -29,13 +32,25 @@ const emptyNewsForm = {
   title: "",
   content: "",
   image: "",
+  category: "General Announcements",
   isPublished: true,
 };
+
+const newsCategories = [
+  "General Announcements",
+  "Academic Updates",
+  "Examination Information",
+  "Student Activities",
+  "Campus Events",
+  "Sports",
+  "University Management",
+  "Emergency Notices",
+];
 
 const dateLabel = (value) =>
   value ? new Date(value).toLocaleString() : "Not available";
 
-function AdminDashboard() {
+function AdminDashboard({ onProfile }) {
   const [section, setSection] = useState("Overview");
   const [authorized, setAuthorized] = useState(false);
   const [checkingAccess, setCheckingAccess] = useState(true);
@@ -59,6 +74,8 @@ function AdminDashboard() {
   const [disputes, setDisputes] = useState([]);
   const [payments, setPayments] = useState([]);
   const [payouts, setPayouts] = useState([]);
+  const [payoutSavingId, setPayoutSavingId] = useState("");
+  const [refundVerifyingId, setRefundVerifyingId] = useState("");
   const [sellerApplications, setSellerApplications] = useState([]);
   const [sellerApplicationsPage, setSellerApplicationsPage] = useState(1);
   const [sellerApplicationsStatus, setSellerApplicationsStatus] = useState("PENDING");
@@ -72,6 +89,8 @@ function AdminDashboard() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [savingNews, setSavingNews] = useState(false);
+  const [newsImageFile, setNewsImageFile] = useState(null);
+  const [newsImagePreview, setNewsImagePreview] = useState("");
 
   const loadOverview = useCallback(async () => {
     setCheckingAccess(true);
@@ -115,6 +134,23 @@ function AdminDashboard() {
     }
   }, []);
 
+  const verifyRefundStatus = async (payment) => {
+    setRefundVerifyingId(payment._id);
+    setError("");
+    try {
+      const result = await apiRequest(`/api/admin/payments/${payment._id}/verify-refund`, {
+        method: "POST",
+      });
+      setError("");
+      await loadPayments();
+      if (result.message) setNotice(result.message);
+    } catch (requestError) {
+      setError(requestError.message || "Could not verify the refund status.");
+    } finally {
+      setRefundVerifyingId("");
+    }
+  };
+
   const loadPayouts = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -127,6 +163,25 @@ function AdminDashboard() {
       setLoading(false);
     }
   }, []);
+
+  const recordManualPayout = async (payout) => {
+    if (!window.confirm("Only continue after the bank transfer has actually completed. Record this payout as paid?")) return;
+    const externalTransferReference = window.prompt("Enter the completed bank transfer reference:");
+    if (!externalTransferReference?.trim()) return;
+    setPayoutSavingId(payout._id);
+    setError("");
+    try {
+      await apiRequest(`/api/payouts/${payout._id}/complete-manual`, {
+        method: "POST",
+        body: JSON.stringify({ externalTransferReference: externalTransferReference.trim() }),
+      });
+      await loadPayouts();
+    } catch (requestError) {
+      setError(requestError.message || "Could not record the manual payout.");
+    } finally {
+      setPayoutSavingId("");
+    }
+  };
 
   const loadSellerApplications = useCallback(async () => {
     setSellerApplicationsLoading(true);
@@ -307,10 +362,13 @@ function AdminDashboard() {
 
   function editNews(item) {
     setEditingNewsId(item._id);
+    setNewsImageFile(null);
+    setNewsImagePreview(item.image || "");
     setNewsForm({
       title: item.title || "",
       content: item.content || "",
       image: item.image || "",
+      category: item.category || "General Announcements",
       isPublished: Boolean(item.isPublished),
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -319,6 +377,8 @@ function AdminDashboard() {
   function resetNewsForm() {
     setEditingNewsId("");
     setNewsForm(emptyNewsForm);
+    setNewsImageFile(null);
+    setNewsImagePreview("");
   }
 
   async function saveNews(event) {
@@ -327,11 +387,18 @@ function AdminDashboard() {
     setError("");
     setNotice("");
     try {
+      const formData = new FormData();
+      formData.set("title", newsForm.title);
+      formData.set("content", newsForm.content);
+      formData.set("category", newsForm.category);
+      formData.set("isPublished", String(newsForm.isPublished));
+      if (!newsImageFile && !editingNewsId) formData.set("image", newsForm.image);
+      if (newsImageFile) formData.set("image", newsImageFile);
       const data = await apiRequest(
         editingNewsId ? `/api/news/${editingNewsId}` : "/api/news",
         {
           method: editingNewsId ? "PATCH" : "POST",
-          body: JSON.stringify(newsForm),
+          body: formData,
         },
       );
       setNotice(data.message || "Campus news saved.");
@@ -585,9 +652,11 @@ function AdminDashboard() {
               {users.map((account) => (
                 <article key={account._id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex min-w-0 items-center gap-3">
-                    {account.profile?.avatar ? <img src={account.profile.avatar} alt="" className="h-11 w-11 rounded-full object-cover" /> : <span className="flex h-11 w-11 items-center justify-center rounded-full bg-blue-100 font-bold text-blue-700">{account.name?.[0] || "S"}</span>}
+                    <button type="button" onClick={() => onProfile?.(account)} aria-label={`Open ${account.name}'s profile`} className="shrink-0 rounded-full">
+                      {account.profile?.avatar ? <img src={account.profile.avatar} alt="" className="h-11 w-11 rounded-full object-cover" /> : <span className="flex h-11 w-11 items-center justify-center rounded-full bg-blue-100 font-bold text-blue-700">{account.name?.[0] || "S"}</span>}
+                    </button>
                     <div className="min-w-0">
-                      <p className="truncate font-bold">{account.name}</p>
+                      <button type="button" onClick={() => onProfile?.(account)} className="truncate text-left font-bold hover:text-blue-700 hover:underline">{account.name}</button>
                       {account.username && <p className="truncate text-xs text-slate-500">@{account.username}</p>}
                       <p className="truncate text-xs text-slate-500">{account.email}</p>
                       <p className="mt-1 text-xs text-slate-500">Joined {dateLabel(account.createdAt)} · {account.isVerifiedStudent ? "Verified" : "Unverified"} · {account.isOnline ? "Online" : "Offline"}</p>
@@ -615,7 +684,7 @@ function AdminDashboard() {
         </div>
       )}
 
-      {section === "Campus Services" && <CampusServicesAdmin />}
+      {section === "Campus Services" && <CampusServicesAdmin onOpenProfile={onProfile} />}
 
       {section === "Seller applications" && (
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
@@ -676,12 +745,14 @@ function AdminDashboard() {
               {sellerApplications.map((application) => (
                 <article key={application._id} className="flex flex-col gap-4 py-4">
                   <div className="flex min-w-0 items-start gap-3">
-                    {application.seller?.profile?.avatar
-                      ? <img src={application.seller.profile.avatar} alt="" className="h-11 w-11 rounded-full object-cover" />
-                      : <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-blue-100 font-bold text-blue-700">{application.seller?.name?.[0] || "S"}</span>}
+                    <button type="button" disabled={!application.seller?._id} onClick={() => onProfile?.(application.seller)} aria-label={`Open ${application.seller?.name || "student"}'s profile`} className="shrink-0 rounded-full disabled:cursor-default">
+                      {application.seller?.profile?.avatar
+                        ? <img src={application.seller.profile.avatar} alt="" className="h-11 w-11 rounded-full object-cover" />
+                        : <span className="flex h-11 w-11 items-center justify-center rounded-full bg-blue-100 font-bold text-blue-700">{application.seller?.name?.[0] || "S"}</span>}
+                    </button>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-bold">{application.applicantName || application.seller?.name || "Student"}</p>
+                        <button type="button" disabled={!application.seller?._id} onClick={() => onProfile?.(application.seller)} className="font-bold hover:text-blue-700 hover:underline disabled:no-underline">{application.applicantName || application.seller?.name || "Student"}</button>
                         {application.seller?.username && <span className="text-xs text-slate-500">@{application.seller.username}</span>}
                         <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold">{application.status}</span>
                       </div>
@@ -775,7 +846,7 @@ function AdminDashboard() {
                     <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">{dispute.status}</span>
                   </div>
                   <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{dispute.description}</p>
-                  <p className="mt-2 text-xs text-slate-500">Buyer: {dispute.buyer?.name || "Student"} · Seller: {dispute.seller?.name || "Student"} · {dateLabel(dispute.createdAt)}</p>
+                  <p className="mt-2 text-xs text-slate-500">Buyer: <button type="button" disabled={!dispute.buyer?._id} onClick={() => onProfile?.(dispute.buyer)} className="hover:text-blue-700 hover:underline disabled:no-underline">{dispute.buyer?.name || "Student"}</button> · Seller: <button type="button" disabled={!dispute.seller?._id} onClick={() => onProfile?.(dispute.seller)} className="hover:text-blue-700 hover:underline disabled:no-underline">{dispute.seller?.name || "Student"}</button> · {dateLabel(dispute.createdAt)}</p>
                   {dispute.order && <p className="mt-1 text-xs text-slate-500">Order {dispute.order._id} · {dispute.order.status} · Payment {dispute.order.paymentStatus} · ₦{Number(dispute.order.totalAmount || 0).toLocaleString()}</p>}
                   {dispute.resolutionNote && <p className="mt-2 text-xs text-slate-600">Resolution note: {dispute.resolutionNote}</p>}
                 </article>
@@ -804,8 +875,13 @@ function AdminDashboard() {
                   </div>
                   <p className="mt-1 break-all text-xs text-slate-600">Transaction reference: {payment.providerReference || payment.reference}</p>
                   {payment.providerTransactionId && <p className="mt-1 break-all text-xs text-slate-600">Provider transaction ID: {payment.providerTransactionId}</p>}
-                  <p className="mt-1 text-xs text-slate-500">Order {payment.order?._id || payment.order || "Unavailable"} · {payment.order?.status || "Unknown"} · Buyer {payment.buyer?.name || "Student"} · {dateLabel(payment.paidAt || payment.createdAt)}</p>
+                  <p className="mt-1 text-xs text-slate-500">Order {payment.order?._id || payment.order || "Unavailable"} · {payment.order?.status || "Unknown"} · Buyer <button type="button" disabled={!payment.buyer?._id} onClick={() => onProfile?.(payment.buyer)} className="hover:text-blue-700 hover:underline disabled:no-underline">{payment.buyer?.name || "Student"}</button> · {dateLabel(payment.paidAt || payment.createdAt)}</p>
                   <p className="mt-1 text-xs text-slate-500">Refund: {payment.refundStatus || "NONE"}{payment.refundAmount ? ` · ${payment.currency || "NGN"} ${Number(payment.refundAmount).toLocaleString()}` : ""}{payment.refundProviderId ? ` · ${payment.refundProviderId}` : ""}</p>
+                  {payment.provider === "FLUTTERWAVE" && payment.refundStatus === "PENDING" && payment.refundProviderId && (
+                    <button type="button" disabled={Boolean(refundVerifyingId)} onClick={() => verifyRefundStatus(payment)} className="mt-2 rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-bold text-amber-900 disabled:opacity-50">
+                      {refundVerifyingId === payment._id ? "Checking Flutterwave..." : "Check refund status"}
+                    </button>
+                  )}
                 </article>
               ))}
             </div>
@@ -827,12 +903,18 @@ function AdminDashboard() {
               {payouts.map((payout) => (
                 <article key={payout._id} className="py-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-bold">{payout.seller?.name || "Seller"} · {payout.provider || "PAYSTACK"} · {payout.status}</p>
+                    <p className="font-bold"><button type="button" disabled={!payout.seller?._id} onClick={() => onProfile?.(payout.seller)} className="hover:text-blue-700 hover:underline disabled:no-underline">{payout.seller?.name || "Seller"}</button> · {payout.provider || "PAYSTACK"} · {payout.status}</p>
                     <p className="font-extrabold">NGN {Number(payout.amount || 0).toLocaleString()}</p>
                   </div>
                   <p className="mt-1 break-all text-xs text-slate-600">Payout reference: {payout.reference}</p>
                   <p className="mt-1 text-xs text-slate-500">Order {payout.order?._id || payout.order || "Unavailable"} · {payout.order?.status || "Unknown"} · {dateLabel(payout.createdAt)}</p>
                   {payout.failureReason && <p className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{payout.failureReason}</p>}
+                  {payout.status === "PENDING_MANUAL" && (
+                    <button type="button" disabled={Boolean(payoutSavingId)} onClick={() => recordManualPayout(payout)} className="mt-3 rounded-lg bg-blue-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">
+                      {payoutSavingId === payout._id ? "Recording..." : "Record completed transfer"}
+                    </button>
+                  )}
+                  {payout.status === "SUCCESS" && <p className="mt-2 text-xs text-emerald-700">Recorded by {payout.processedBy?.name || "administrator"} on {dateLabel(payout.processedAt)} · Transfer reference: {payout.externalTransferReference}</p>}
                 </article>
               ))}
             </div>
@@ -862,7 +944,7 @@ function AdminDashboard() {
                     {moderationPosts.map((post) => (
                       <article key={post._id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-start sm:justify-between">
                         <div className="min-w-0">
-                          <p className="text-sm font-bold">{post.author?.name || "Student"} · {dateLabel(post.createdAt)}</p>
+                          <p className="text-sm font-bold"><button type="button" disabled={!post.author?._id} onClick={() => onProfile?.(post.author)} className="hover:text-blue-700 hover:underline disabled:no-underline">{post.author?.name || "Student"}</button> · {dateLabel(post.createdAt)}</p>
                           {post.text && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-slate-700">{post.text}</p>}
                           {post.media?.url && (
                             post.media.type === "video"
@@ -886,8 +968,8 @@ function AdminDashboard() {
                       <article key={listing._id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
                           <p className="break-words font-bold">{listing.title}</p>
-                          <p className="mt-1 text-xs text-slate-500">{listing.seller?.name || "Student"} · ₦{Number(listing.price || 0).toLocaleString()} · {listing.status} · {dateLabel(listing.createdAt)}</p>
-                          {listing.moderatedBy?.name && <p className="mt-1 text-xs text-red-700">Removed by {listing.moderatedBy.name}{listing.moderationReason ? `: ${listing.moderationReason}` : ""}</p>}
+                          <p className="mt-1 text-xs text-slate-500"><button type="button" disabled={!listing.seller?._id} onClick={() => onProfile?.(listing.seller)} className="hover:text-blue-700 hover:underline disabled:no-underline">{listing.seller?.name || "Student"}</button> · ₦{Number(listing.price || 0).toLocaleString()} · {listing.status} · {dateLabel(listing.createdAt)}</p>
+                          {listing.moderatedBy?.name && <p className="mt-1 text-xs text-red-700">Removed by {listing.moderatedBy?._id ? <button type="button" onClick={() => onProfile?.(listing.moderatedBy)} className="hover:underline">{listing.moderatedBy.name}</button> : listing.moderatedBy.name}{listing.moderationReason ? `: ${listing.moderationReason}` : ""}</p>}
                         </div>
                         {listing.moderatedAt ? (
                           <span className="shrink-0 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600">Removed</span>
@@ -928,9 +1010,30 @@ function AdminDashboard() {
             <label className="block text-sm font-semibold">Content *
               <textarea required maxLength={10000} rows={5} value={newsForm.content} onChange={(event) => setNewsForm((current) => ({ ...current, content: event.target.value }))} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal" />
             </label>
-            <label className="block text-sm font-semibold">Optional HTTPS image URL
-              <input type="url" maxLength={2048} value={newsForm.image} onChange={(event) => setNewsForm((current) => ({ ...current, image: event.target.value }))} className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal" />
+            <label className="block text-sm font-semibold">Category
+              <select value={newsForm.category} onChange={(event) => setNewsForm((current) => ({ ...current, category: event.target.value }))} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-normal">
+                {newsCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+              </select>
             </label>
+            <label className="block text-sm font-semibold">Featured image
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(event) => {
+                  const file = event.target.files?.[0] || null;
+                  setNewsImageFile(file);
+                  setNewsImagePreview(file ? URL.createObjectURL(file) : newsForm.image || "");
+                }}
+                className="mt-1.5 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:font-semibold file:text-blue-700"
+              />
+              <span className="mt-1 block text-xs font-normal text-slate-500">JPG, PNG, or WebP up to 10 MB.</span>
+            </label>
+            {newsImagePreview && (
+              <div>
+                <p className="mb-2 text-xs font-bold text-slate-500">Image preview</p>
+                <img src={newsImagePreview} alt="News preview" className="max-h-64 w-full rounded-xl border border-slate-200 object-contain" />
+              </div>
+            )}
             <label className="flex items-center gap-2 text-sm font-semibold">
               <input type="checkbox" checked={newsForm.isPublished} onChange={(event) => setNewsForm((current) => ({ ...current, isPublished: event.target.checked }))} className="accent-blue-700" />
               Published to students
@@ -956,6 +1059,8 @@ function AdminDashboard() {
         </div>
       )}
 
+      {section === "Broadcast notifications" && <AdminBroadcasts />}
+
       {section === "Reports" && (
         <div className="space-y-5">
           <div className="flex items-center justify-between gap-3">
@@ -968,10 +1073,10 @@ function AdminDashboard() {
                 <h5 className="font-extrabold">Post reports ({postReports.length})</h5>
                 {postReports.length === 0 ? <p className="py-5 text-sm text-slate-500">No open post reports.</p> : postReports.map((report) => (
                   <article key={report._id} className="mt-4 rounded-xl border border-slate-100 p-4">
-                    <p className="font-bold">{report.reason} · {report.post?.author?.name || "Student post"}</p>
+                    <p className="font-bold">{report.reason} · {report.post?.author?._id ? <button type="button" onClick={() => onProfile?.(report.post.author)} className="hover:text-blue-700 hover:underline">{report.post.author.name}</button> : report.post?.author?.name || "Student post"}</p>
                     <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{report.post?.text || "Post with media"}</p>
                     {report.details && <p className="mt-2 text-sm text-slate-600">{report.details}</p>}
-                    <p className="mt-2 text-xs text-slate-500">Reported by {report.reporter?.name || "student"} · {dateLabel(report.createdAt)}</p>
+                    <p className="mt-2 text-xs text-slate-500">Reported by {report.reporter?._id ? <button type="button" onClick={() => onProfile?.(report.reporter)} className="hover:text-blue-700 hover:underline">{report.reporter.name}</button> : report.reporter?.name || "student"} · {dateLabel(report.createdAt)}</p>
                     <div className="mt-3 flex gap-2">
                       <button type="button" onClick={() => reviewPostReport(report._id, "REVIEWED")} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white">Mark reviewed</button>
                       <button type="button" onClick={() => reviewPostReport(report._id, "DISMISSED")} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold">Dismiss</button>
@@ -983,10 +1088,17 @@ function AdminDashboard() {
                 <h5 className="font-extrabold">Messaging reports ({reports.length})</h5>
                 {reports.length === 0 ? <p className="py-5 text-sm text-slate-500">No reported conversations.</p> : reports.map((report) => (
                   <article key={report._id} className="mt-4 rounded-xl border border-slate-100 p-4">
-                    <p className="font-bold">{report.participants?.map((participant) => participant.name).join(" and ") || "Conversation participants"}</p>
+                    <p className="font-bold">{report.participants?.length ? report.participants.map((participant, index) => (
+                      <span key={participant._id || participant.id || index}>
+                        {index > 0 ? " and " : ""}
+                        {participant._id || participant.id
+                          ? <button type="button" onClick={() => onProfile?.(participant)} className="hover:text-blue-700 hover:underline">{participant.name}</button>
+                          : participant.name}
+                      </span>
+                    )) : "Conversation participants"}</p>
                     <p className="mt-1 text-sm text-slate-600">{report.reportReason || "No report details provided."}</p>
                     {report.lastMessage?.message && <p className="mt-2 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Last message: {report.lastMessage.message}</p>}
-                    <p className="mt-2 text-xs text-slate-500">Reported by {report.reportedBy?.name || "participant"} · {report.moderationStatus || "OPEN"} · {dateLabel(report.updatedAt)}</p>
+                    <p className="mt-2 text-xs text-slate-500">Reported by {report.reportedBy?._id ? <button type="button" onClick={() => onProfile?.(report.reportedBy)} className="hover:text-blue-700 hover:underline">{report.reportedBy.name}</button> : report.reportedBy?.name || "participant"} · {report.moderationStatus || "OPEN"} · {dateLabel(report.updatedAt)}</p>
                     {report.moderationStatus !== "RESOLVED" && report.moderationStatus !== "DISMISSED" && (
                       <div className="mt-3 flex flex-wrap gap-2">
                         <button type="button" onClick={() => reviewMessageReport(report, "REVIEWED")} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold">Mark reviewed</button>
@@ -1002,9 +1114,9 @@ function AdminDashboard() {
                 <h5 className="font-extrabold">VibeCheck reports ({vibeReports.length})</h5>
                 {vibeReports.length === 0 ? <p className="py-5 text-sm text-slate-500">No open VibeCheck reports.</p> : vibeReports.map((report) => (
                   <article key={report._id} className="mt-4 rounded-xl border border-slate-100 p-4">
-                    <p className="font-bold">{report.reason} · {report.reportedUser?.name || "Reported profile"}</p>
+                    <p className="font-bold">{report.reason} · {report.reportedUser?._id ? <button type="button" onClick={() => onProfile?.(report.reportedUser)} className="hover:text-blue-700 hover:underline">{report.reportedUser.name}</button> : report.reportedUser?.name || "Reported profile"}</p>
                     <p className="mt-1 text-sm text-slate-600">{report.details || "No additional details."}</p>
-                    <p className="mt-2 text-xs text-slate-500">Reported by {report.reporter?.name || "student"} · {dateLabel(report.createdAt)}</p>
+                    <p className="mt-2 text-xs text-slate-500">Reported by {report.reporter?._id ? <button type="button" onClick={() => onProfile?.(report.reporter)} className="hover:text-blue-700 hover:underline">{report.reporter.name}</button> : report.reporter?.name || "student"} · {dateLabel(report.createdAt)}</p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       {["REVIEWED", "ACTIONED", "DISMISSED"].map((status) => (
                         <button key={status} type="button" onClick={() => reviewVibeReport(report._id, status)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold">{status}</button>

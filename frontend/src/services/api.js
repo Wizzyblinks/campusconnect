@@ -12,6 +12,7 @@ export const API_URL = getApiBaseUrl(
 );
 
 export const SESSION_EXPIRED_EVENT = "campus-connect:session-expired";
+export const TERMS_ACCEPTANCE_REQUIRED_EVENT = "campus-connect:terms-acceptance-required";
 
 const publicEndpoints = new Set([
   "/api/institutions",
@@ -23,6 +24,7 @@ const publicEndpoints = new Set([
   "/api/auth/resend-password-reset-otp",
   "/api/auth/reset-password",
   "/api/auth/login",
+  "/api/auth/terms-version",
 ]);
 
 export function getTokenExpiration(token) {
@@ -139,6 +141,17 @@ export async function apiRequest(endpoint, options = {}) {
   if (!response.ok) {
     if (response.status === 401 && token && !publicRequest) {
       expireSession(token);
+    }
+    if (
+      response.status === 428 &&
+      data.code === "TERMS_ACCEPTANCE_REQUIRED" &&
+      typeof window !== "undefined"
+    ) {
+      const event = new Event(TERMS_ACCEPTANCE_REQUIRED_EVENT);
+      Object.defineProperty(event, "detail", {
+        value: { requiredTermsVersion: data.requiredTermsVersion },
+      });
+      window.dispatchEvent(event);
     }
     throw new ApiRequestError(
       getResponseMessage(response.status, data.message, path),

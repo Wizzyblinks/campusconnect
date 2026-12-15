@@ -22,6 +22,11 @@ export const canSendInConversation = (
     conversation.initiatedBy?.toString() === userId.toString() &&
     !hasRequestMessage);
 
+export const isVerifiedMessagingAccount = (user) =>
+  user?.role === "student" &&
+  user.isVerifiedStudent === true &&
+  user.isRestricted !== true;
+
 export const loadAuthorizedConversation = async (
   conversationId,
   userId,
@@ -55,7 +60,7 @@ export const loadAuthorizedConversation = async (
   }
 
   const [sender, receiver] = await Promise.all([
-    User.findById(userId).select("isRestricted role"),
+    User.findById(userId).select("isRestricted role isVerifiedStudent"),
     User.findById(receiverId).select("isRestricted role"),
   ]);
   if (!sender || !receiver) {
@@ -63,6 +68,9 @@ export const loadAuthorizedConversation = async (
   }
   if (sender.role !== "student" || receiver.role !== "student") {
     throw new MessagingError(403, "Messaging is limited to student accounts");
+  }
+  if (!isVerifiedMessagingAccount(sender)) {
+    throw new MessagingError(403, "Paid verified user required.");
   }
   if (sender.isRestricted || receiver.isRestricted) {
     throw new MessagingError(403, "Messaging is unavailable for this account");
@@ -88,16 +96,23 @@ export const persistDirectMessage = async ({
   content,
   clientMessageId,
   isRequestMessage = false,
+  imageUrl = "",
+  imagePublicId = "",
+  imageFormat = "",
+  imageDeliveryType = "upload",
 }) => {
-  if (typeof content !== "string") {
+  if (typeof content !== "string" && !imageUrl) {
     throw new MessagingError(400, "Message must be text");
   }
-  const message = content.trim();
-  if (!message || message.length > 2000) {
+  const message = typeof content === "string" ? content.trim() : "";
+  if (!imageUrl && (!message || message.length > 2000)) {
     throw new MessagingError(
       400,
       "Message must contain between 1 and 2000 characters",
     );
+  }
+  if (message.length > 2000) {
+    throw new MessagingError(400, "Message must contain between 1 and 2000 characters");
   }
   if (
     typeof clientMessageId !== "string" ||
@@ -118,8 +133,12 @@ export const persistDirectMessage = async ({
         conversation: conversation._id,
         sender: senderId,
         receiver: receiverId,
-        message,
-        messageType: "TEXT",
+        message: message || "Image",
+        messageType: imageUrl ? "IMAGE" : "TEXT",
+        imageUrl,
+        imagePublicId,
+        imageFormat,
+        imageDeliveryType,
         clientMessageId,
         isRequestMessage,
       });
@@ -152,5 +171,5 @@ export const persistDirectMessage = async ({
   return DirectMessage.findById(savedMessage._id).populate(
     "sender",
     "name profile.avatar",
-  );
+  ).select("+imagePublicId +imageFormat +imageDeliveryType");
 };

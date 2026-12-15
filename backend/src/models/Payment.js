@@ -53,6 +53,11 @@ const paymentSchema = new mongoose.Schema(
       default: null,
     },
 
+    activeAttempt: {
+      type: Boolean,
+      default: false,
+    },
+
     authorizationUrl: {
       type: String,
       default: null,
@@ -110,6 +115,10 @@ paymentSchema.index({ order: 1, createdAt: -1 });
 paymentSchema.index(
   { provider: 1, providerReference: 1 },
   { unique: true, partialFilterExpression: { providerReference: { $type: "string" } } },
+);
+paymentSchema.index(
+  { order: 1, provider: 1 },
+  { unique: true, partialFilterExpression: { activeAttempt: true } },
 );
 
 const Payment = mongoose.model("Payment", paymentSchema);

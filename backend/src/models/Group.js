@@ -44,6 +44,12 @@ const groupSchema = new mongoose.Schema(
       default: "",
     },
 
+    imagePublicId: {
+      type: String,
+      default: "",
+      select: false,
+    },
+
     institution: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Institution",

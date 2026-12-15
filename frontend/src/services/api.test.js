@@ -5,6 +5,7 @@ import {
   expireSession,
   getTokenExpiration,
   isTokenExpired,
+  TERMS_ACCEPTANCE_REQUIRED_EVENT,
 } from "./api.js";
 
 const makeToken = (exp) => {
@@ -96,6 +97,25 @@ test("authenticated 401 responses expire the session but 403 responses do not", 
     await assert.rejects(apiRequest("/api/profile"), (error) => error.status === 403);
     assert.equal(storage.get("token"), token);
     assert.equal(events.length, 1);
+  });
+});
+
+test("terms acceptance responses open the gate without expiring the session", async () => {
+  const token = makeToken(Math.floor(Date.now() / 1000) + 300);
+  await withBrowserStorage({ token, user: JSON.stringify({ id: "user-1" }) }, async ({ storage, events }) => {
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 428,
+      text: async () => JSON.stringify({
+        code: "TERMS_ACCEPTANCE_REQUIRED",
+        message: "Accept the current Terms and Conditions to continue.",
+        requiredTermsVersion: "1.0.0",
+      }),
+    });
+
+    await assert.rejects(apiRequest("/api/profile"), (error) => error.status === 428);
+    assert.equal(storage.get("token"), token);
+    assert.deepEqual(events, [TERMS_ACCEPTANCE_REQUIRED_EVENT]);
   });
 });
 

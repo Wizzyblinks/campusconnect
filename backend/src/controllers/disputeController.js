@@ -1,7 +1,26 @@
 import Dispute from "../models/Dispute.js";
 import Order from "../models/Order.js";
 import Payment from "../models/Payment.js";
-import { requestProviderRefund } from "../services/refundService.js";
+import User from "../models/User.js";
+import { isProviderRefundComplete, requestProviderRefund } from "../services/refundService.js";
+
+export const isAdminInDisputeScope = async (dispute, admin) => {
+  const institution = admin?.institution?._id || admin?.institution;
+  const campus = admin?.campus?._id || admin?.campus;
+  const partyIds = [dispute?.buyer, dispute?.seller]
+    .map((party) => party?._id || party)
+    .filter(Boolean);
+
+  if (admin?.role !== "admin" || !institution || !campus || partyIds.length === 0) {
+    return false;
+  }
+
+  return Boolean(await User.exists({
+    _id: { $in: partyIds },
+    institution,
+    campus,
+  }));
+};
 
 export const createDispute = async (req, res) => {
   try {
@@ -84,8 +103,13 @@ export const getDisputeById = async (req, res) => {
 
     const isBuyer = String(dispute.buyer._id) === String(req.user._id);
     const isSeller = String(dispute.seller._id) === String(req.user._id);
-    if (!isBuyer && !isSeller && req.user.role !== "admin") {
-      return res.status(403).json({ message: "You are not authorized to view this dispute." });
+    if (!isBuyer && !isSeller) {
+      if (req.user.role !== "admin") {
+        return res.status(403).json({ message: "You are not authorized to view this dispute." });
+      }
+      if (!await isAdminInDisputeScope(dispute, req.user)) {
+        return res.status(404).json({ message: "Dispute not found." });
+      }
     }
     return res.json({ dispute });
   } catch (error) {
@@ -109,6 +133,9 @@ export const resolveDispute = async (req, res) => {
 
     const dispute = await Dispute.findById(req.params.id);
     if (!dispute) return res.status(404).json({ message: "Dispute not found." });
+    if (!await isAdminInDisputeScope(dispute, req.user)) {
+      return res.status(404).json({ message: "Dispute not found." });
+    }
     if (["RESOLVED_BUYER", "RESOLVED_SELLER", "CLOSED"].includes(dispute.status)) {
       return res.status(409).json({ message: "This dispute has already been resolved." });
     }
@@ -150,8 +177,8 @@ export const resolveDispute = async (req, res) => {
       payment.refundAmount = amount;
       order.paymentStatus = "REFUND_PENDING";
       order.sellerPayoutStatus = "ON_HOLD";
-      await payment.save();
-      await order.save();
+      dispute.resolutionNote = resolutionNote.trim();
+      await Promise.all([payment.save(), order.save(), dispute.save()]);
 
       let refund;
       try {
@@ -172,7 +199,7 @@ export const resolveDispute = async (req, res) => {
         : null;
       payment.refundProviderId = refund.id ? String(refund.id) : "";
       const providerStatus = String(refund.status || "").toLowerCase();
-      if (["processed", "success", "successful", "completed"].includes(providerStatus)) {
+      if (isProviderRefundComplete(payment.provider || "PAYSTACK", providerStatus)) {
         payment.status = "REFUNDED";
         payment.refundStatus = "PROCESSED";
         order.paymentStatus = "REFUNDED";

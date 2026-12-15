@@ -21,10 +21,21 @@ import {
   getSellerApplicationsForAdmin,
   reviewSellerApplication,
 } from "../controllers/sellerApplicationController.js";
+import { verifyFlutterwaveRefund } from "../controllers/paymentController.js";
+import {
+  createBroadcast,
+  getBroadcastAudienceCount,
+  getBroadcastHistory,
+  getBroadcastOptions,
+} from "../controllers/broadcastController.js";
 
 const router = express.Router();
 
 router.use(protect, adminOnly);
+router.get("/broadcasts/options", getBroadcastOptions);
+router.get("/broadcasts/audience-count", getBroadcastAudienceCount);
+router.get("/broadcasts", getBroadcastHistory);
+router.post("/broadcasts", createBroadcast);
 router.get("/overview", getAdminOverview);
 router.get("/seller-applications", getSellerApplicationsForAdmin);
 router.patch("/seller-applications/:id", reviewSellerApplication);
@@ -40,6 +51,7 @@ router.get("/reports/posts", getPostReports);
 router.patch("/reports/posts/:id", reviewPostReport);
 router.get("/disputes", getAdminDisputes);
 router.get("/payments", getAdminPayments);
+router.post("/payments/:paymentId/verify-refund", verifyFlutterwaveRefund);
 router.get("/payouts", getAdminPayouts);
 
 export default router;

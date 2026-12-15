@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MessageCircle, Search, Send, ShieldAlert, Check, X } from "lucide-react";
+import { MessageCircle, Search, Send, ShieldAlert, Check, X, Image as ImageIcon } from "lucide-react";
 import { apiRequest, getFriendlyErrorMessage } from "./services/api.js";
 import { mergeChronologicalMessages, messageId } from "./services/messageUtils.js";
 
@@ -54,6 +54,8 @@ export default function Messages({
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [draft, setDraft] = useState("");
+  const [messageImage, setMessageImage] = useState(null);
+  const [messageImagePreview, setMessageImagePreview] = useState("");
   const [sending, setSending] = useState(false);
   const [requestUpdating, setRequestUpdating] = useState(false);
   const [onlineUsers, setOnlineUsers] = useState(new Set());
@@ -63,6 +65,11 @@ export default function Messages({
   const messageEndRef = useRef(null);
   const pendingSendRef = useRef(null);
   const handledRecipientRef = useRef("");
+
+  useEffect(() => {
+    if (!messageImagePreview.startsWith("blob:")) return undefined;
+    return () => URL.revokeObjectURL(messageImagePreview);
+  }, [messageImagePreview]);
 
   const refreshConversations = useCallback(async () => {
     setLoadingConversations(true);
@@ -134,7 +141,16 @@ export default function Messages({
       refreshConversations();
     };
     const onRequest = () => refreshConversations();
-    const onRead = () => refreshConversations();
+    const onRead = ({ readerId } = {}) => {
+      if (readerId) {
+        setMessages((current) => current.map((message) =>
+          String(message.receiver?._id || message.receiver) === String(readerId)
+            ? { ...message, isRead: true }
+            : message,
+        ));
+      }
+      refreshConversations();
+    };
     const onSocketError = ({ message }) =>
       setMessageError(getFriendlyErrorMessage(
         new Error(message),
@@ -390,8 +406,11 @@ export default function Messages({
 
   async function sendMessage(event) {
     event.preventDefault();
-    if (!activeId || !canSendMessage || !draft.trim() || sending) return;
+    if (!activeId || !canSendMessage || (!draft.trim() && !messageImage) || sending) return;
     const text = draft.trim();
+    const formData = new FormData();
+    if (text) formData.set("message", text);
+    if (messageImage) formData.set("image", messageImage);
     if (pendingSendRef.current?.content !== text) {
       pendingSendRef.current = {
         content: text,
@@ -401,6 +420,7 @@ export default function Messages({
       };
     }
     const clientMessageId = pendingSendRef.current.id;
+    formData.set("clientMessageId", clientMessageId);
     setSending(true);
     setMessageError("");
     try {
@@ -408,13 +428,15 @@ export default function Messages({
         `/api/messages/conversations/${activeId}/messages`,
         {
           method: "POST",
-          body: JSON.stringify({ message: text, clientMessageId }),
+          body: formData,
         },
       );
       setMessages((current) =>
         mergeChronologicalMessages(current, [data.data]),
       );
       setDraft("");
+      setMessageImage(null);
+      setMessageImagePreview("");
       pendingSendRef.current = null;
       await refreshConversations();
     } catch (error) {
@@ -496,22 +518,24 @@ export default function Messages({
                     <button type="button" onClick={() => onProfile?.(candidate)} aria-label={`Open ${candidate.name}'s profile`} className="shrink-0 rounded-full">
                       <Avatar name={candidate.name} image={candidate.profile?.avatar} online={candidate.isOnline} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        candidate.conversationId
-                          ? openConversation(candidate.conversationId)
-                          : startConversation(candidate)
-                      }
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <span className="block truncate text-sm font-bold">{candidate.name}</span>
-                      <span className="block text-xs text-slate-500">
+                    <div className="min-w-0 flex-1">
+                      <button type="button" onClick={() => onProfile?.(candidate)} className="block max-w-full truncate text-left text-sm font-bold hover:text-blue-700 hover:underline">
+                        {candidate.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          candidate.conversationId
+                            ? openConversation(candidate.conversationId)
+                            : startConversation(candidate)
+                        }
+                        className="block text-left text-xs text-slate-500 hover:text-blue-700"
+                      >
                         {candidate.conversationStatus
                           ? `${candidate.conversationStatus.toLowerCase()} conversation`
                           : "Start conversation"}
-                      </span>
-                    </button>
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -547,16 +571,16 @@ export default function Messages({
                       online={onlineUsers.has(personId)}
                     />
                   </button>
-                  <button type="button" onClick={() => openConversation(conversation._id)} className="min-w-0 flex-1 text-left">
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-bold">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <button type="button" onClick={() => onProfile?.(participant)} className="min-w-0 truncate text-left text-sm font-bold hover:text-blue-700 hover:underline">
                         {participant?.name || "Student"}
-                      </span>
+                      </button>
                       <span className="shrink-0 text-[10px] text-slate-400">
                         {formatTime(conversation.lastMessageAt)}
                       </span>
-                    </span>
-                    <span className="mt-1 block truncate text-xs text-slate-500">
+                    </div>
+                    <button type="button" onClick={() => openConversation(conversation._id)} className="mt-1 block w-full truncate text-left text-xs text-slate-500 hover:text-blue-700">
                       {conversation.status === "PENDING"
                         ? incomingPending(conversation)
                           ? "Incoming conversation request"
@@ -564,8 +588,8 @@ export default function Messages({
                         : conversation.status === "REPORTED"
                           ? "Reported conversation"
                           : conversation.lastMessage?.message || "No messages yet"}
-                    </span>
-                  </button>
+                    </button>
+                  </div>
                   {conversation.unreadCount > 0 && (
                     <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-blue-700 px-1 text-[10px] font-bold text-white">
                       {conversation.unreadCount}
@@ -662,7 +686,12 @@ export default function Messages({
                   return (
                     <div key={messageId(message)} className={`flex ${outgoing ? "justify-end" : "justify-start"}`}>
                       <article className={`max-w-[85%] rounded-2xl px-4 py-3 shadow-sm sm:max-w-[70%] ${outgoing ? "rounded-br-md bg-blue-700 text-white" : "rounded-bl-md border border-slate-200 bg-white text-slate-800"}`}>
-                        <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.message}</p>
+                        {message.imageUrl && (
+                          <img src={message.imageUrl} alt="Attached" className="mb-2 max-h-64 w-full rounded-xl object-contain" />
+                        )}
+                        {message.message !== "Image" && (
+                          <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.message}</p>
+                        )}
                         <p className={`mt-1 text-right text-[10px] ${outgoing ? "text-blue-100" : "text-slate-400"}`}>
                           {formatTime(message.createdAt)}
                           {outgoing && message.isRead ? " · Read" : ""}
@@ -674,7 +703,28 @@ export default function Messages({
                 <div ref={messageEndRef} />
               </div>
 
-              <form onSubmit={sendMessage} className="flex items-end gap-2 border-t border-slate-100 p-3 sm:p-4">
+              <form onSubmit={sendMessage} className="border-t border-slate-100 p-3 sm:p-4">
+                {messageImagePreview && (
+                  <div className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-2">
+                    <img src={messageImagePreview} alt="Selected attachment" className="h-16 w-16 rounded-lg object-cover" />
+                    <button type="button" onClick={() => { setMessageImage(null); setMessageImagePreview(""); }} className="text-xs font-bold text-red-700">Remove</button>
+                  </div>
+                )}
+                <div className="flex items-end gap-2">
+                <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50" title="Attach image">
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    disabled={!canSendMessage || sending}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0] || null;
+                      setMessageImage(file);
+                      setMessageImagePreview(file ? URL.createObjectURL(file) : "");
+                    }}
+                  />
+                  <ImageIcon size={18} />
+                </label>
                 <textarea
                   value={draft}
                   onChange={(event) => {
@@ -703,12 +753,13 @@ export default function Messages({
                 />
                 <button
                   type="submit"
-                  disabled={!canSendMessage || !draft.trim() || sending}
+                  disabled={!canSendMessage || (!draft.trim() && !messageImage) || sending}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
                   aria-label="Send message"
                 >
                   <Send size={18} />
                 </button>
+                </div>
               </form>
             </>
           )}

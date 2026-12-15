@@ -1,4 +1,5 @@
 import express from "express";
+import multer from "multer";
 
 import groupUpload from "../middleware/groupUploadMiddleware.js";
 
@@ -21,7 +22,7 @@ import protect from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-router.post("/", protect, createGroup);
+router.post("/", protect, groupUpload.single("image"), createGroup);
 
 router.get("/", protect, getGroups);
 
@@ -49,5 +50,19 @@ router.patch("/:id/remove-admin", protect, removeAdmin);
 router.patch("/:id/remove-member", protect, removeMember);
 
 router.patch("/:id/transfer-ownership", protect, transferOwnership);
+
+router.use((error, req, res, next) => {
+  if (error instanceof multer.MulterError) {
+    return res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({
+      message: error.code === "LIMIT_FILE_SIZE"
+        ? "A group image must be 10 MB or smaller."
+        : "Choose one supported group image.",
+    });
+  }
+  if (error.message === "Unsupported group image type") {
+    return res.status(400).json({ message: "Choose a JPG, PNG, or WebP group image." });
+  }
+  return next(error);
+});
 
 export default router;

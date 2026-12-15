@@ -30,8 +30,6 @@ import disputeRoutes from "./routes/disputeRoutes.js";
 
 import groupRoutes from "./routes/groupRoutes.js";
 
-import path from "path";
-
 import messageRoutes from "./routes/messageRoutes.js";
 import payoutRoutes from "./routes/payoutRoutes.js";
 import matchingRoutes from "./routes/matchingRoutes.js";
@@ -42,18 +40,44 @@ import discoveryRoutes from "./routes/discoveryRoutes.js";
 import searchRoutes from "./routes/searchRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
 import followRoutes from "./routes/followRoutes.js";
+import studyRoutes from "./routes/studyRoutes.js";
+import { getConfiguredWebOrigins, isAllowedWebOrigin } from "./config/webOrigins.js";
 
 const app = express();
 
-app.use("/uploads", express.static(path.resolve("uploads")));
+const configuredOrigins = getConfiguredWebOrigins();
 
-app.use(cors());
+app.use(cors({
+  origin(origin, callback) {
+    if (isAllowedWebOrigin(origin, configuredOrigins)) return callback(null, true);
+    return callback(new Error("Origin is not allowed"));
+  },
+  credentials: true,
+}));
 
 app.use(helmet());
 
-app.use(morgan("dev"));
+if (process.env.NODE_ENV !== "production") {
+  app.use(morgan("dev"));
+}
 
 app.use(express.json());
+
+const sensitiveRateLimit = new Map();
+app.use((req, res, next) => {
+  if (!/^\/api\/(auth|messages|discovery|profile|payments)/.test(req.path)) {
+    return next();
+  }
+  const now = Date.now();
+  const key = `${req.ip}:${req.path}`;
+  const timestamps = (sensitiveRateLimit.get(key) || []).filter((timestamp) => now - timestamp < 60_000);
+  if (timestamps.length >= 120) {
+    return res.status(429).json({ message: "Too many requests. Please wait and try again." });
+  }
+  timestamps.push(now);
+  sensitiveRateLimit.set(key, timestamps);
+  return next();
+});
 
 app.use("/api/auth", authRoutes);
 
@@ -72,6 +96,8 @@ app.use("/api/search", searchRoutes);
 app.use("/api/notifications", notificationRoutes);
 
 app.use("/api/follows", followRoutes);
+
+app.use("/api/study", studyRoutes);
 
 app.use("/api/verification", verificationRoutes);
 
@@ -106,6 +132,20 @@ app.get("/", (req, res) => {
 app.get("/api/auth/me", protect, (req, res) => {
   res.json({
     user: req.user,
+  });
+});
+
+app.use((req, res) => {
+  res.status(404).json({ message: "API route not found" });
+});
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  const statusCode = error.statusCode || (error.message === "Origin is not allowed" ? 403 : 500);
+  res.status(statusCode).json({
+    message: statusCode >= 500
+      ? "An unexpected server error occurred."
+      : error.message || "Request failed.",
   });
 });
 

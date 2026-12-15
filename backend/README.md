@@ -13,3 +13,93 @@ This idempotently renames the existing `Ritman University` campus record from
 its existing ID and all student references. The script does not reset or seed
 the database and stops without changing data if it finds an ambiguous campus
 state.
+
+## Study Centre
+
+The authenticated Study Centre API is mounted at `/api/study`. Study resources
+accept searchable PDFs and UTF-8 plain-text files up to 15 MB, store the
+original file in authenticated Cloudinary storage, and scope browsing to the
+user's institution and campus. File access is authorized by the API and uses
+short-lived signed download URLs. PDF text is extracted with `pdf-parse` for
+document-based AI assistance.
+
+Configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and
+`CLOUDINARY_API_SECRET` for persistent resource storage. Real AI responses use
+the Gemini `gemini-3.5-flash-lite` model and require `GEMINI_API_KEY`; requests are
+streamed to the client and limited to eight per user per minute. The assistant
+returns an explicit configuration error if the key is missing rather than
+substituting a generated or canned response.
+
+Existing study files uploaded with public Cloudinary delivery must be migrated
+before deploying the authenticated-download change. Run the migration first
+without `--apply` to count candidates, then back up the database and run
+`npm run db:migrate-study-assets-private -- --apply` against the intended
+database. It converts each asset's delivery type, invalidates the old URL, and
+updates its stored Cloudinary ID and URL. CDN invalidation can take several
+minutes to propagate.
+
+## Terms acceptance
+
+The current Terms version is defined in `src/config/terms.js`. Bump it whenever
+the published Terms change; authenticated API and Socket.IO access then require
+users to accept that version. Acceptance is stored on the user record with its
+version and timestamp; previous version acceptances remain in the history. The
+supplied Terms still contain marked date, website, and contact placeholders;
+replace them before public launch.
+
+Declining the Terms revokes the existing session and attempts to send a login
+link through the existing Resend email service. Set `RESEND_API_KEY`,
+`RESEND_FROM`, and the HTTPS `FRONTEND_URL` in the backend environment. The link
+only opens the login page; acceptance remains an explicit action after login.
+Email failures do not prevent logout or the acceptance gate.
+
+## Security remediation
+
+Set `CORS_ORIGIN` to the exact comma-separated production frontend origins, or
+set `FRONTEND_URL` to the frontend origin. Production API and Socket.IO requests
+from other browser origins are rejected. Keep the existing JWT, database,
+Cloudinary, and payment credentials in the deployment environment; do not add
+them to source control.
+
+Display names are limited to ordinary letters, numbers, and common name
+punctuation. Usernames are normalized to lowercase and must be unique ASCII
+handles. Review existing records without changing them using:
+
+```sh
+npm run db:review-usernames
+```
+
+Resolve any reported invalid names or normalized username duplicates with
+account-holder approval before deploying stricter validation.
+
+Direct- and group-message image assets now use authenticated Cloudinary
+delivery. Before deployment, run the migration in dry-run mode, back up
+MongoDB, and then apply it to the intended production database:
+
+```sh
+npm run db:migrate-message-images-private
+npm run db:migrate-message-images-private -- --apply
+```
+
+The migration reports messages without Cloudinary asset IDs for manual review.
+Do not deploy the new private-image behavior until assets have been migrated;
+public Cloudinary URLs for legacy assets remain accessible until Cloudinary
+converts them and its CDN invalidation has propagated.
+
+## Admin broadcast notifications
+
+Administrators can send audience-targeted in-app notifications from **Admin
+Dashboard > Broadcast notifications**. The API is mounted at
+`/api/admin/broadcasts`; sending requires an `Idempotency-Key` header. The
+audience and administrative refund checks are scoped to the current
+administrator's campus. The
+backend writes one existing `Notification` record per intended user and emits
+the current `notification:new` Socket.IO event for online recipients. Offline
+users receive the saved record through the normal notifications endpoint.
+Broadcast audit history and per-recipient email delivery state are persisted in
+MongoDB; the email worker retries failed messages up to three times using a
+stable Resend idempotency key.
+
+Optional announcement email delivery also requires `RESEND_API_KEY`,
+`RESEND_FROM`, and `FRONTEND_URL`. Email recipient addresses are not returned
+by broadcast endpoints. In-app delivery is retained if email delivery fails.

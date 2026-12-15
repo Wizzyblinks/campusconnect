@@ -450,7 +450,7 @@ export function CampusServices({ user, onOpenProfile, onMessage }) {
   );
 }
 
-export function CampusServicesAdmin() {
+export function CampusServicesAdmin({ onOpenProfile }) {
   const [services, setServices] = useState([]);
   const [serviceRequests, setServiceRequests] = useState([]);
   const [overview, setOverview] = useState(null);
@@ -673,7 +673,11 @@ export function CampusServicesAdmin() {
                   <p className="font-bold">{request.name} <span className="ml-1 text-xs font-semibold text-blue-700">{request.category}</span></p>
                   <p className="mt-1 text-sm text-slate-600">{request.description}</p>
                   <p className="mt-2 text-xs text-slate-500">
-                    Requested by {request.requester?.name || "student"} · {request.provider} · {request.phone}
+                    Requested by {request.requester?._id ? (
+                      <button type="button" onClick={() => onOpenProfile?.(request.requester)} className="font-semibold hover:text-blue-700 hover:underline">
+                        {request.requester.name}
+                      </button>
+                    ) : request.requester?.name || "student"} · {request.provider} · {request.phone}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     {request.address} · {request.priceArrangement} · {request.availability}
@@ -749,7 +753,7 @@ export function CampusServicesAdmin() {
           <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-slate-300 px-3 py-2.5 text-sm font-semibold text-slate-700">
             <Upload size={17} />
             {image ? image.name : "Optional service image"}
-            <input type="file" accept="image/*" onChange={(event) => setImage(event.target.files?.[0] || null)} className="sr-only" />
+            <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setImage(event.target.files?.[0] || null)} className="sr-only" />
           </label>
         </div>
         <button

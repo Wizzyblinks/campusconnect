@@ -1,6 +1,11 @@
 import Group from "../models/Group.js";
 import User from "../models/User.js";
 import GroupMessage from "../models/GroupMessage.js";
+import cloudinary from "../config/cloudinary.js";
+import {
+  createPrivateImageAccessUrl,
+  uploadImageBuffer,
+} from "../services/cloudinaryImageUpload.js";
 import {
   canAccessGroup,
   groupVisibilityFilter,
@@ -9,6 +14,7 @@ import {
 import { PUBLIC_PROFILE_FIELDS } from "../services/publicProfileProjection.js";
 
 export const createGroup = async (req, res) => {
+  let uploadedImage;
   try {
     const { name, description, image, isPrivate } = req.body;
 
@@ -32,30 +38,41 @@ export const createGroup = async (req, res) => {
       });
     }
 
-    const group = await Group.create({
-      name,
-      description: description || "",
-      image: image || "",
-      institution: user.institution,
-      campus: user.campus,
-      creator: user._id,
-      isPrivate: isPrivate || false,
-      members: [
-        {
-          user: user._id,
-          role: "OWNER",
-        },
-      ],
-    });
+    if (req.file) {
+      uploadedImage = await uploadImageBuffer(req.file, "campus-connect/groups");
+    }
+
+    let group;
+    try {
+      group = await Group.create({
+        name,
+        description: description || "",
+        image: uploadedImage?.url || image || "",
+        ...(uploadedImage ? { imagePublicId: uploadedImage.publicId } : {}),
+        institution: user.institution,
+        campus: user.campus,
+        creator: user._id,
+        isPrivate: isPrivate === true || isPrivate === "true",
+        members: [{ user: user._id, role: "OWNER" }],
+      });
+    } catch (error) {
+      if (uploadedImage?.publicId) {
+        await cloudinary.uploader.destroy(uploadedImage.publicId, { resource_type: "image" });
+      }
+      throw error;
+    }
 
     res.status(201).json({
       message: "Group created successfully",
       group,
     });
   } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error("Create group error:", error.message);
     res.status(500).json({
       message: "Failed to create group",
-      error: error.message,
     });
   }
 };
@@ -510,10 +527,12 @@ export const getGroupMessages = async (req, res) => {
     const messages = await GroupMessage.find({
       group: group._id,
     })
+      .select("group sender message messageType imagePublicId imageFormat imageDeliveryType createdAt")
       .populate("sender", PUBLIC_PROFILE_FIELDS)
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(limit);
+      .limit(limit)
+      .lean();
 
     const total = await GroupMessage.countDocuments({
       group: group._id,
@@ -525,12 +544,21 @@ export const getGroupMessages = async (req, res) => {
       limit,
       total,
       pages: Math.ceil(total / limit),
-      messages,
+      messages: messages.map((message) => {
+        const safeMessage = { ...message };
+        safeMessage.message = message.messageType === "IMAGE" &&
+          message.imageDeliveryType === "authenticated" && message.imagePublicId
+          ? createPrivateImageAccessUrl(message.imagePublicId, message.imageFormat)
+          : message.message;
+        delete safeMessage.imagePublicId;
+        delete safeMessage.imageFormat;
+        delete safeMessage.imageDeliveryType;
+        return safeMessage;
+      }),
     });
   } catch (error) {
     res.status(500).json({
       message: "Failed to fetch group messages",
-      error: error.message,
     });
   }
 };
@@ -607,6 +635,8 @@ export const deleteGroupMessage = async (req, res) => {
 };
 
 export const sendGroupImage = async (req, res) => {
+  let uploadedImage;
+  let persisted = false;
   try {
     const user = await User.findById(req.user._id);
 
@@ -636,33 +666,56 @@ export const sendGroupImage = async (req, res) => {
       });
     }
 
-    const imageUrl = `/uploads/groups/${req.file.filename}`;
+    uploadedImage = await uploadImageBuffer(
+      req.file,
+      "campus-connect/group-messages",
+      { privateAsset: true },
+    );
 
     const newMessage = await GroupMessage.create({
       group: group._id,
       sender: user._id,
-      message: imageUrl,
+      message: uploadedImage.url,
       messageType: "IMAGE",
+      imagePublicId: uploadedImage.publicId,
+      imageFormat: uploadedImage.format,
+      imageDeliveryType: "authenticated",
     });
+    persisted = true;
 
     const populatedMessage = await GroupMessage.findById(
       newMessage._id,
-    ).populate("sender", PUBLIC_PROFILE_FIELDS);
+    )
+      .select("+imagePublicId +imageFormat +imageDeliveryType")
+      .populate("sender", PUBLIC_PROFILE_FIELDS);
+    const responseMessage = populatedMessage.toObject();
+    responseMessage.message = responseMessage.imageDeliveryType === "authenticated"
+      ? createPrivateImageAccessUrl(responseMessage.imagePublicId, responseMessage.imageFormat)
+      : "";
+    delete responseMessage.imagePublicId;
+    delete responseMessage.imageFormat;
+    delete responseMessage.imageDeliveryType;
 
     const io = req.app.get("io");
 
     io.to(`group:${group._id}`).emit("group:message", {
-      message: populatedMessage,
+      message: responseMessage,
     });
 
     res.status(201).json({
       message: "Image sent successfully",
-      groupMessage: populatedMessage,
+      groupMessage: responseMessage,
     });
   } catch (error) {
+    if (uploadedImage?.publicId && !persisted) {
+      await cloudinary.uploader.destroy(uploadedImage.publicId, { resource_type: "image" });
+    }
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error("Send group image error:", error.message);
     res.status(500).json({
       message: "Failed to send image",
-      error: error.message,
     });
   }
 };

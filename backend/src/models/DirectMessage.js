@@ -43,6 +43,32 @@ const directMessageSchema = new mongoose.Schema(
       default: "TEXT",
     },
 
+    imageUrl: {
+      type: String,
+      default: "",
+      maxlength: 2048,
+    },
+
+    imagePublicId: {
+      type: String,
+      default: "",
+      select: false,
+    },
+
+    imageFormat: {
+      type: String,
+      enum: ["jpg", "jpeg", "png", "webp", ""],
+      default: "",
+      select: false,
+    },
+
+    imageDeliveryType: {
+      type: String,
+      enum: ["upload", "authenticated"],
+      default: "upload",
+      select: false,
+    },
+
     isRead: {
       type: Boolean,
       default: false,

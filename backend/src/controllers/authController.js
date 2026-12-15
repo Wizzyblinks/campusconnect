@@ -19,7 +19,12 @@ import {
   RESEND_COOLDOWN_SECONDS,
   enforceOtpRateLimit,
 } from "../services/otpService.js";
-import { createUniqueUsername } from "../services/usernames.js";
+import {
+  createUniqueUsername,
+  isValidDisplayName,
+  normalizeDisplayName,
+} from "../services/usernames.js";
+import { CURRENT_TERMS_VERSION } from "../config/terms.js";
 
 const buildOtpFailurePayload = (otpToken) => {
   if (!otpToken) {
@@ -57,6 +62,12 @@ export const register = async (req, res) => {
         message: "All fields are required",
       });
     }
+    if (!isValidDisplayName(name)) {
+      return res.status(400).json({
+        message: "Display name must be 2 to 80 characters and cannot contain emojis, decorative symbols, control characters, or HTML.",
+      });
+    }
+    const displayName = normalizeDisplayName(name);
 
     const normalizedEmail = normalizeEmail(email);
 
@@ -92,9 +103,9 @@ export const register = async (req, res) => {
       });
     }
 
-    if (String(password).length < 6) {
+    if (String(password).length < 8) {
       return res.status(400).json({
-        message: "Password must be at least 6 characters long",
+        message: "Password must be at least 8 characters long",
       });
     }
 
@@ -102,7 +113,7 @@ export const register = async (req, res) => {
     const username = await createUniqueUsername(User, name);
 
     const user = await User.create({
-      name: String(name).trim(),
+      name: displayName,
       username,
       email: normalizedEmail,
       password: hashedPassword,
@@ -554,9 +565,9 @@ export const resetPassword = async (req, res) => {
       });
     }
 
-    if (String(password).length < 6) {
+    if (String(password).length < 8) {
       return res.status(400).json({
-        message: "Password must be at least 6 characters long",
+        message: "Password must be at least 8 characters long",
       });
     }
 
@@ -682,7 +693,7 @@ export const login = async (req, res) => {
       },
       process.env.JWT_SECRET,
       {
-        expiresIn: "7d",
+        expiresIn: "24h",
       },
     );
 
@@ -710,9 +721,19 @@ export const login = async (req, res) => {
               name: campusData.name,
             }
           : null,
+        profile: {
+          avatar: user.profile?.avatar || "",
+          phone: user.profile?.phone || "",
+          department: user.profile?.department || "",
+          level: user.profile?.level || "",
+          bio: user.profile?.bio || "",
+        },
+        privacy: user.privacy,
         role: user.role,
         isVerifiedStudent: user.isVerifiedStudent,
         emailVerified: user.emailVerified,
+        termsAcceptances: user.termsAcceptances || [],
+        requiredTermsVersion: CURRENT_TERMS_VERSION,
       },
     });
   } catch {

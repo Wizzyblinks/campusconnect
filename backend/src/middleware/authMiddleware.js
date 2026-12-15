@@ -1,7 +1,8 @@
 import jwt from "jsonwebtoken";
 import User from "../models/User.js";
+import { hasAcceptedCurrentTerms, CURRENT_TERMS_VERSION } from "../config/terms.js";
 
-const protect = async (req, res, next) => {
+export const authenticate = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
 
@@ -43,12 +44,26 @@ const protect = async (req, res, next) => {
 
     req.user = user;
 
-    next();
+    return next();
   } catch (error) {
     return res.status(401).json({
       message: "Invalid or expired token",
     });
   }
 };
+
+export const requireTermsAcceptance = (req, res, next) => {
+  if (hasAcceptedCurrentTerms(req.user?.termsAcceptances)) {
+    return next();
+  }
+
+  return res.status(428).json({
+    code: "TERMS_ACCEPTANCE_REQUIRED",
+    message: "Accept the current Terms and Conditions to continue.",
+    requiredTermsVersion: CURRENT_TERMS_VERSION,
+  });
+};
+
+const protect = [authenticate, requireTermsAcceptance];
 
 export default protect;

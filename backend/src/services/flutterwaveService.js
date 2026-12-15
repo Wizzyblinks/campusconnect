@@ -49,6 +49,29 @@ export const requestFlutterwaveRefund = (transactionId, amount) =>
     },
   );
 
+export const getFlutterwaveRefund = async (refundId) => {
+  const response = await fetch(`${FLUTTERWAVE_API}/refunds/${encodeURIComponent(refundId)}`, {
+    headers: {
+      Authorization: `Bearer ${getSecretKey()}`,
+      "Content-Type": "application/json",
+    },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || body.status === "error") {
+    const error = new Error(body.message || "Flutterwave refund lookup failed.");
+    error.code = "FLUTTERWAVE_REFUND_LOOKUP_ERROR";
+    error.statusCode = response.status;
+    throw error;
+  }
+  const refund = body.data || body;
+  if (!refund.id || !refund.status) {
+    const error = new Error("Flutterwave returned an invalid refund record.");
+    error.code = "FLUTTERWAVE_REFUND_RESPONSE_INVALID";
+    throw error;
+  }
+  return refund;
+};
+
 export const isValidFlutterwaveWebhook = (providedHash) => {
   const expectedHash = process.env.FLW_WEBHOOK_SECRET_HASH;
   if (

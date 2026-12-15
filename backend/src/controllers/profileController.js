@@ -20,7 +20,12 @@ import {
   OTP_TTL_MINUTES,
   RESEND_COOLDOWN_SECONDS,
 } from "../services/otpService.js";
-import { isValidUsername, normalizeUsername } from "../services/usernames.js";
+import {
+  isValidUsername,
+  normalizeUsername,
+  isValidDisplayName,
+  normalizeDisplayName,
+} from "../services/usernames.js";
 
 const isDuplicateKeyError = (error) => error?.code === 11000;
 
@@ -142,7 +147,14 @@ export const updateProfile = async (req, res) => {
       if (field === "name" && !value.trim()) {
         return res.status(400).json({ message: "Your display name can't be empty." });
       }
-      if (field === "name") user.name = value.trim();
+      if (field === "name") {
+        if (!isValidDisplayName(value)) {
+          return res.status(400).json({
+            message: "Display name must be 2 to 80 characters and cannot contain emojis, decorative symbols, control characters, or HTML.",
+          });
+        }
+        user.name = normalizeDisplayName(value);
+      }
       else user.profile[field] = value.trim();
     }
 
@@ -188,6 +200,8 @@ export const uploadProfileAvatar = async (req, res) => {
 
     const user = await User.findById(req.user._id).select("-password +profile.avatarPublicId");
     if (!user) return res.status(404).json({ message: "User not found." });
+    const institution = await Institution.findById(user.institution).select("name shortName campuses");
+    const campus = institution?.campuses.id(user.campus);
 
     uploaded = await new Promise((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(
@@ -238,8 +252,10 @@ export const uploadProfileAvatar = async (req, res) => {
         name: user.name,
         username: user.username,
         email: user.email,
-        institution: user.institution,
-        campus: user.campus,
+        institution: institution
+          ? { _id: institution._id, name: institution.name, shortName: institution.shortName }
+          : null,
+        campus: campus ? { _id: campus._id, name: campus.name } : null,
         profile: {
           avatar: user.profile.avatar,
           phone: user.profile.phone,

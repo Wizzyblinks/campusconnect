@@ -18,6 +18,27 @@ const newsSchema = new mongoose.Schema(
       default: "",
     },
 
+    imagePublicId: {
+      type: String,
+      default: "",
+      select: false,
+    },
+
+    category: {
+      type: String,
+      enum: [
+        "General Announcements",
+        "Academic Updates",
+        "Examination Information",
+        "Student Activities",
+        "Campus Events",
+        "Sports",
+        "University Management",
+        "Emergency Notices",
+      ],
+      default: "General Announcements",
+    },
+
     institution: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Institution",

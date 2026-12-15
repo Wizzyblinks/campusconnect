@@ -4,7 +4,9 @@
   --color-primary: #1d4ed8;
   --color-blue-600: #1d4ed8;
   --color-blue-700: #1d4ed8;
-  --color-blue-800: #1d4ed8;
+  --color-blue-800: #1e40af;
+  --color-ink: #0b1220;
+  --color-canvas: #f7f9fc;
 }
 
 :root {
@@ -16,8 +18,8 @@
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
-  color: #0f172a;
-  background: #f8fafc;
+  color: #0b1220;
+  background: #f7f9fc;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -39,6 +41,7 @@ body {
   min-width: 320px;
   min-height: 100dvh;
   overflow-x: clip;
+  background: #f7f9fc;
 }
 
 button,
@@ -53,6 +56,17 @@ button {
 
 button:disabled {
   cursor: not-allowed;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+::selection {
+  color: #fff;
+  background: #1d4ed8;
 }
 
 .mobile-bottom-navigation {
@@ -81,11 +95,19 @@ button:disabled {
 }
 
 .dark body {
+  background: #0b1220;
+}
+
+.dark body {
   accent-color: #60a5fa;
 }
 
 .dark .bg-white {
   background-color: #111827;
+}
+
+.dark .bg-canvas {
+  background-color: #0b1220;
 }
 
 .dark .bg-white\/90,
@@ -171,6 +193,7 @@ button:disabled {
 }
 
 .dark .text-slate-900,
+.dark .text-slate-950,
 .dark .text-slate-800,
 .dark .text-slate-700,
 .dark .text-neutral-900,

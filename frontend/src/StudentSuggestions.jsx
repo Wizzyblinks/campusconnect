@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { GraduationCap, Search, ShieldCheck } from "lucide-react";
+import { GraduationCap, Search } from "lucide-react";
 import { apiRequest } from "./services/api.js";
+import UserCard from "./UserCard.jsx";
 
 export default function StudentSuggestions({ onProfile }) {
   const [mode, setMode] = useState("campus");
@@ -84,20 +85,11 @@ export default function StudentSuggestions({ onProfile }) {
         <>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {result.students.map((student) => (
-              <article key={student.id} className="rounded-2xl border border-slate-200 bg-white p-5">
-                <div className="flex items-center gap-3">
-                  <button type="button" onClick={() => onProfile(student.id)} aria-label={`Open ${student.name}'s profile`} className="shrink-0 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">
-                    {student.avatar ? <img src={student.avatar} alt="" className="h-12 w-12 rounded-full object-cover" /> : <span className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 font-bold text-blue-700">{student.name.slice(0, 1)}</span>}
-                  </button>
-                  <div className="min-w-0">
-                    <button type="button" onClick={() => onProfile(student.id)} className="max-w-full truncate text-left font-bold hover:text-blue-700 hover:underline">{student.name}{student.isVerifiedStudent && <ShieldCheck size={15} className="ml-1 inline text-blue-600" />}</button>
-                    <p className="truncate text-xs text-slate-500">{student.institution}{student.campus ? ` · ${student.campus}` : ""}</p>
-                  </div>
-                </div>
-                {(student.department || student.level) && <p className="mt-3 text-xs text-slate-500">{[student.department, student.level].filter(Boolean).join(" · ")}</p>}
-                {student.bio && <p className="mt-3 line-clamp-3 text-sm leading-6 text-slate-600">{student.bio}</p>}
-                <button type="button" onClick={() => onProfile(student.id)} className="mt-4 w-full rounded-xl border border-blue-200 py-2.5 text-sm font-bold text-blue-700 hover:bg-blue-50">View profile</button>
-              </article>
+              <UserCard
+                key={student.id}
+                user={student}
+                onOpen={() => onProfile(student.id)}
+              />
             ))}
           </div>
           {result.pagination?.totalPages > 1 && <div className="flex items-center justify-center gap-3">

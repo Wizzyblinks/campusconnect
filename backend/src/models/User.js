@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { isValidDisplayName } from "../services/usernames.js";
 
 const userSchema = new mongoose.Schema(
   {
@@ -6,6 +7,14 @@ const userSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      minlength: 2,
+      maxlength: 80,
+      validate: {
+        validator(value) {
+          return isValidDisplayName(value);
+        },
+        message: "Enter a valid display name without emojis, decorative symbols, or markup.",
+      },
     },
 
     username: {
@@ -138,6 +147,15 @@ const userSchema = new mongoose.Schema(
     isVerifiedStudent: {
       type: Boolean,
       default: false,
+    },
+
+    termsAcceptances: {
+      type: [{
+        _id: false,
+        version: { type: String, required: true, trim: true },
+        acceptedAt: { type: Date, required: true },
+      }],
+      default: [],
     },
 
     isRestricted: {

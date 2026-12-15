@@ -1,5 +1,12 @@
 import { requestFlutterwaveRefund } from "./flutterwaveService.js";
 
+export const isProviderRefundComplete = (provider, status) => {
+  const normalizedStatus = String(status || "").toLowerCase();
+  return provider === "FLUTTERWAVE"
+    ? ["completed-bank-transfer", "completed-momo", "completed-mpgs", "completed-offline", "completed-preauth"].includes(normalizedStatus)
+    : ["processed", "success", "successful", "completed"].includes(normalizedStatus);
+};
+
 const PAYSTACK_API = "https://api.paystack.co";
 
 const requestPaystackRefund = async (reference, amount) => {

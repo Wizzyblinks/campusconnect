@@ -14,8 +14,27 @@ const notificationSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ["post_like", "post_comment", "direct_message", "follow_request"],
+      enum: [
+        "post_like",
+        "post_comment",
+        "direct_message",
+        "follow_request",
+        "broadcast",
+      ],
       required: true,
+    },
+    category: {
+      type: String,
+      enum: [
+        "General Announcement",
+        "Platform Update",
+        "Maintenance",
+        "Security Alert",
+        "Marketplace",
+        "Study Centre",
+        "Campus News",
+      ],
+      default: "General Announcement",
     },
     title: {
       type: String,
@@ -27,11 +46,11 @@ const notificationSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      maxlength: 300,
+      maxlength: 2000,
     },
     targetType: {
       type: String,
-      enum: ["post", "conversation", "user"],
+      enum: ["post", "conversation", "user", "broadcast"],
       required: true,
     },
     targetId: {

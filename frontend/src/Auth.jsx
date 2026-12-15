@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LogIn, UserPlus, School, ArrowLeft, Eye, EyeOff } from "lucide-react";
 import { apiRequest } from "./services/api.js";
+import { normalizeDisplayName, validateDisplayName } from "./services/userIdentity.js";
 import campusConnectLogo from "./assets/cclogo.jpeg";
 
 const defaultForm = {
@@ -11,7 +12,7 @@ const defaultForm = {
   campus: "",
 };
 
-function Auth({ onLogin }) {
+function Auth({ onLogin, notice = "" }) {
   const [mode, setMode] = useState("login");
   const [view, setView] = useState("login");
   const [form, setForm] = useState(defaultForm);
@@ -144,13 +145,18 @@ function Auth({ onLogin }) {
   async function handleRegisterSubmit(event) {
     event.preventDefault();
     setError("");
+    const displayNameError = validateDisplayName(form.name);
+    if (displayNameError) {
+      setError(displayNameError);
+      return;
+    }
     setLoading(true);
 
     try {
       const data = await apiRequest("/api/auth/register", {
         method: "POST",
         body: JSON.stringify({
-          name: form.name.trim(),
+          name: normalizeDisplayName(form.name),
           email: form.email.trim(),
           password: form.password,
           institution: form.institution,
@@ -633,7 +639,7 @@ function Auth({ onLogin }) {
                 onChange={(event) => setNewPassword(event.target.value)}
                 placeholder="Enter your new password"
                 autoComplete="new-password"
-                minLength={6}
+                minLength={8}
                 required
                 className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
               />
@@ -650,7 +656,7 @@ function Auth({ onLogin }) {
                 onChange={(event) => setConfirmPassword(event.target.value)}
                 placeholder="Confirm your new password"
                 autoComplete="new-password"
-                minLength={6}
+                minLength={8}
                 required
                 className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
               />
@@ -690,6 +696,12 @@ function Auth({ onLogin }) {
             ? "Log in to continue to your campus community."
             : "Join students connecting across Nigerian campuses."}
         </p>
+
+        {mode === "login" && notice && (
+          <div role="status" className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+            {notice}
+          </div>
+        )}
 
         {mode === "login" ? (
           <form onSubmit={handleLoginSubmit} className="space-y-4">
@@ -780,6 +792,8 @@ function Auth({ onLogin }) {
                 placeholder="Enter your full name"
                 autoComplete="name"
                 required
+                minLength={2}
+                maxLength={80}
                 className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
               />
             </div>

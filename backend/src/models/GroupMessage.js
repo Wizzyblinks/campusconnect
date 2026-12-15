@@ -26,6 +26,26 @@ const groupMessageSchema = new mongoose.Schema(
       enum: ["TEXT", "IMAGE"],
       default: "TEXT",
     },
+
+    imagePublicId: {
+      type: String,
+      default: "",
+      select: false,
+    },
+
+    imageFormat: {
+      type: String,
+      enum: ["jpg", "jpeg", "png", "webp", ""],
+      default: "",
+      select: false,
+    },
+
+    imageDeliveryType: {
+      type: String,
+      enum: ["upload", "authenticated"],
+      default: "upload",
+      select: false,
+    },
   },
   {
     timestamps: true,

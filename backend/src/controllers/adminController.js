@@ -514,14 +514,24 @@ export const getAdminDisputes = async (req, res) => {
 export const getAdminPayments = async (req, res) => {
   try {
     const campusUserIds = await User.distinct("_id", adminScope(req.user));
+    const campusOrderIds = await Order.distinct("_id", {
+      $or: [{ buyer: { $in: campusUserIds } }, { seller: { $in: campusUserIds } }],
+    });
+    const paymentScope = {
+      $or: [
+        { buyer: { $in: campusUserIds } },
+        { order: { $in: campusOrderIds } },
+      ],
+    };
     const [payments, total] = await Promise.all([
-      Payment.find({ buyer: { $in: campusUserIds } })
+      Payment.find(paymentScope)
+        .select("_id order buyer amount currency status reference provider providerReference providerTransactionId paidAt refundAmount refundStatus refundProviderId createdAt")
         .populate("order", "status paymentStatus totalAmount currency createdAt")
-        .populate("buyer", "name username email")
+        .populate("buyer", "name")
         .sort({ createdAt: -1 })
         .limit(200)
         .lean(),
-      Payment.countDocuments({ buyer: { $in: campusUserIds } }),
+      Payment.countDocuments(paymentScope),
     ]);
     return res.json({ payments, total });
   } catch (error) {
@@ -535,6 +545,7 @@ export const getAdminPayouts = async (req, res) => {
     const campusUserIds = await User.distinct("_id", adminScope(req.user));
     const payouts = await Payout.find({ seller: { $in: campusUserIds } })
       .populate("seller", "name username")
+      .populate("processedBy", "name username")
       .populate("order", "status paymentStatus sellerPayoutStatus createdAt")
       .sort({ createdAt: -1 })
       .limit(200)
