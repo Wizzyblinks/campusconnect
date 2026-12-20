@@ -1,5 +1,5 @@
 export const NETWORK_ERROR =
-  "We couldn't connect to Campus Connect. Please check your internet connection and try again.";
+  "We couldn't reach the Campus Connect service. Check your connection or try again shortly.";
 export const SERVER_ERROR = "Something went wrong. Please try again in a moment.";
 
 export const isSafeUserMessage = (message) =>

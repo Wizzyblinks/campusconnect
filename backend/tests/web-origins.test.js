@@ -9,12 +9,17 @@ test("configured frontend URLs normalize to browser origins", () => {
   const originalCorsOrigin = process.env.CORS_ORIGIN;
   const originalFrontendUrl = process.env.FRONTEND_URL;
   process.env.CORS_ORIGIN = "https://campus.example/app/, https://admin.example/";
-  delete process.env.FRONTEND_URL;
+  process.env.FRONTEND_URL = "https://students.example/";
 
   try {
     const origins = getConfiguredWebOrigins();
-    assert.deepEqual(origins, ["https://campus.example", "https://admin.example"]);
+    assert.deepEqual(origins, [
+      "https://campus.example",
+      "https://admin.example",
+      "https://students.example",
+    ]);
     assert.equal(isAllowedWebOrigin("https://campus.example", origins, true), true);
+    assert.equal(isAllowedWebOrigin("https://students.example", origins, true), true);
     assert.equal(isAllowedWebOrigin("https://outside.example", origins, true), false);
   } finally {
     if (originalCorsOrigin === undefined) delete process.env.CORS_ORIGIN;
@@ -33,4 +38,15 @@ test("web origin authorization allows non-browser requests and development origi
     ["https://campus.example"],
     true,
   ), false);
+});
+
+test("the apex and canonical production web origins can be allowlisted together", () => {
+  const origins = [
+    "https://campus-connect.com.ng",
+    "https://www.campus-connect.com.ng",
+  ];
+
+  assert.equal(isAllowedWebOrigin("https://campus-connect.com.ng", origins, true), true);
+  assert.equal(isAllowedWebOrigin("https://www.campus-connect.com.ng", origins, true), true);
+  assert.equal(isAllowedWebOrigin("https://api.campus-connect.com.ng", origins, true), false);
 });

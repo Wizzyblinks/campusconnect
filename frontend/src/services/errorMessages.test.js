@@ -22,5 +22,6 @@ test("login validation and expired sessions use distinct messages", () => {
 
 test("service unavailability and network failures have friendly messages", () => {
   assert.equal(getResponseMessage(503, "internal detail", "/api/posts"), "Campus Connect is temporarily unavailable. Please try again shortly.");
-  assert.match(NETWORK_ERROR, /check your internet connection/i);
+  assert.match(NETWORK_ERROR, /couldn't reach the Campus Connect service/i);
+  assert.doesNotMatch(NETWORK_ERROR, /internet connection/i);
 });

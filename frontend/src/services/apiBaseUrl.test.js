@@ -14,6 +14,6 @@ test("configured backend URLs preserve their host and non-API path", () => {
   assert.equal(getApiBaseUrl("https://example.test/services/api", false), "https://example.test/services");
 });
 
-test("production retains the deployed backend fallback", () => {
-  assert.equal(getApiBaseUrl(undefined, false), "https://campus-connect-kf4f.onrender.com");
+test("production defaults to the public API domain", () => {
+  assert.equal(getApiBaseUrl(undefined, false), "https://api.campus-connect.com.ng");
 });

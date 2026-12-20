@@ -11,8 +11,8 @@ const normalizeWebOrigin = (value) => {
 };
 
 export const getConfiguredWebOrigins = () =>
-  String(process.env.CORS_ORIGIN || process.env.FRONTEND_URL || "")
-    .split(",")
+  [process.env.CORS_ORIGIN, process.env.FRONTEND_URL]
+    .flatMap((origins) => String(origins || "").split(","))
     .map((origin) => normalizeWebOrigin(origin.trim()))
     .filter(Boolean);
 

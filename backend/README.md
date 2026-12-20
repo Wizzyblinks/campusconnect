@@ -55,11 +55,14 @@ Email failures do not prevent logout or the acceptance gate.
 
 ## Security remediation
 
-Set `CORS_ORIGIN` to the exact comma-separated production frontend origins, or
-set `FRONTEND_URL` to the frontend origin. Production API and Socket.IO requests
-from other browser origins are rejected. Keep the existing JWT, database,
-Cloudinary, and payment credentials in the deployment environment; do not add
-them to source control.
+Set `CORS_ORIGIN` to the exact comma-separated production frontend origins and
+`FRONTEND_URL` to the frontend origin used for email links. The production apex
+domain redirects to `https://www.campus-connect.com.ng`, so configure Render
+with `CORS_ORIGIN=https://campus-connect.com.ng,https://www.campus-connect.com.ng`
+and use the canonical `www` URL for `FRONTEND_URL` if that redirect remains.
+Both values are allowed for production API and Socket.IO requests; other browser
+origins are rejected. Keep the existing JWT, database, Cloudinary, and payment
+credentials in the deployment environment; do not add them to source control.
 
 Display names are limited to ordinary letters, numbers, and common name
 punctuation. Usernames are normalized to lowercase and must be unique ASCII
