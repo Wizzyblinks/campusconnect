@@ -1,5 +1,6 @@
 import {
   CURRENT_TERMS_VERSION,
+  CURRENT_TERMS_LAST_UPDATED,
   hasAcceptedCurrentTerms,
 } from "../config/terms.js";
 import User from "../models/User.js";
@@ -9,7 +10,10 @@ import {
 } from "../services/emailService.js";
 
 export const getTermsVersion = (req, res) =>
-  res.json({ requiredTermsVersion: CURRENT_TERMS_VERSION });
+  res.json({
+    requiredTermsVersion: CURRENT_TERMS_VERSION,
+    lastUpdated: CURRENT_TERMS_LAST_UPDATED,
+  });
 
 export const acceptTerms = async (req, res) => {
   const { accepted, version } = req.body || {};

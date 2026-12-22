@@ -1,6 +1,16 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, BookOpenCheck, LogOut } from "lucide-react";
+import { BookOpenCheck, LogOut } from "lucide-react";
 import { apiRequest } from "./services/api.js";
+import {
+  formatTermsAcceptanceDate,
+  formatTermsLastUpdated,
+  getTermsAcceptance,
+} from "./services/termsDates.js";
+
+const OFFICIAL_WEBSITE = "https://www.campus-connect.com.ng";
+const OFFICIAL_SUPPORT_EMAIL = "campusconnect.customerservice1@gmail.com";
+const PRIVACY_CONTACT_EMAIL = "campusconnect.customerservice1@gmail.com";
+const REGISTERED_ADDRESS = "Akwa Ibom State, Nigeria.";
 
 const termsSections = [
   {
@@ -197,7 +207,6 @@ const termsSections = [
     heading: "19. CONTACT INFORMATION",
     paragraphs: [
       "For questions, complaints, account-related issues, privacy requests, or concerns regarding these Terms, users may contact Campus Connect through:",
-      "Platform: Campus Connect\nEmail: [Insert Official Support Email]\nPrivacy Contact: [Insert Privacy Contact Email]\nAddress: [Insert Registered Business or Operating Address]",
     ],
   },
 ];
@@ -207,25 +216,30 @@ export default function TermsAcceptance({ user, onAccepted, onDecline }) {
   const [requiredTermsVersion, setRequiredTermsVersion] = useState(
     user?.requiredTermsVersion || "",
   );
-  const [loadingVersion, setLoadingVersion] = useState(false);
+  const [termsLastUpdated, setTermsLastUpdated] = useState("");
+  const [loadingVersion, setLoadingVersion] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (requiredTermsVersion) return undefined;
     let active = true;
     setLoadingVersion(true);
 
     apiRequest("/api/auth/terms-version", { method: "GET" })
       .then((data) => {
-        if (!data.requiredTermsVersion) {
-          throw new Error("The current Terms version is unavailable.");
+        const lastUpdated = formatTermsLastUpdated(data?.lastUpdated);
+        if (!data?.requiredTermsVersion || !lastUpdated) {
+          throw new Error("The current Terms information is unavailable.");
         }
-        if (active) setRequiredTermsVersion(data.requiredTermsVersion);
+        if (active) {
+          setRequiredTermsVersion(data.requiredTermsVersion);
+          setTermsLastUpdated(lastUpdated);
+          setError("");
+        }
       })
       .catch((requestError) => {
-        if (active) setError(requestError.message || "Could not load the current Terms version.");
+        if (active) setError(requestError.message || "Could not load the current Terms information.");
       })
       .finally(() => {
         if (active) setLoadingVersion(false);
@@ -234,11 +248,19 @@ export default function TermsAcceptance({ user, onAccepted, onDecline }) {
     return () => {
       active = false;
     };
-  }, [requiredTermsVersion]);
+  }, []);
+
+  const currentAcceptance = getTermsAcceptance(
+    user?.termsAcceptances,
+    requiredTermsVersion,
+  );
+  const effectiveDate = currentAcceptance
+    ? formatTermsAcceptanceDate(currentAcceptance.acceptedAt)
+    : "";
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (!accepted || !requiredTermsVersion || submitting) return;
+    if (!accepted || !requiredTermsVersion || !termsLastUpdated || submitting) return;
     setSubmitting(true);
     setError("");
 
@@ -285,24 +307,29 @@ export default function TermsAcceptance({ user, onAccepted, onDecline }) {
           </p>
         </header>
 
-        <div role="status" className="mb-4 flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-          <p>
-            This document still contains marked placeholders for the effective date, website, and official contact details. Replace them before public launch.
-          </p>
-        </div>
-
         <article
           aria-label="Campus Connect Terms and Conditions"
           className="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:max-h-[58vh] sm:p-8"
         >
           <h2 className="text-xl font-extrabold uppercase sm:text-2xl">Terms and Conditions of Use</h2>
-          <dl className="my-5 grid gap-2 border-b border-slate-200 pb-5 text-sm sm:grid-cols-2">
-            <div><dt className="inline font-semibold">Effective Date: </dt><dd className="inline">[Insert Effective Date]</dd></div>
-            <div><dt className="inline font-semibold">Last Updated: </dt><dd className="inline">[Insert Date]</dd></div>
+          <dl className="my-5 grid gap-3 border-b border-slate-200 pb-5 text-sm sm:grid-cols-2">
+            <div><dt className="inline font-semibold">Effective Date: </dt><dd className="inline">{effectiveDate || "Not yet accepted"}</dd></div>
+            <div><dt className="inline font-semibold">Last Updated: </dt><dd className="inline">{termsLastUpdated || (loadingVersion ? "Loading..." : "Unavailable")}</dd></div>
             <div><dt className="inline font-semibold">Terms Version: </dt><dd className="inline">{requiredTermsVersion || "Loading..."}</dd></div>
             <div><dt className="inline font-semibold">Platform: </dt><dd className="inline">Campus Connect</dd></div>
-            <div><dt className="inline font-semibold">Website/Application: </dt><dd className="inline">[Insert Official Website]</dd></div>
+            <div>
+              <dt className="inline font-semibold">Website/Application: </dt>
+              <dd className="inline">
+                <a
+                  href={OFFICIAL_WEBSITE}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="break-all text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+                >
+                  {OFFICIAL_WEBSITE}
+                </a>
+              </dd>
+            </div>
           </dl>
 
           <div className="space-y-6">
@@ -316,6 +343,36 @@ export default function TermsAcceptance({ user, onAccepted, onDecline }) {
                     </p>
                   ))}
                 </div>
+                {section.heading === "19. CONTACT INFORMATION" && (
+                  <dl className="mt-4 grid gap-4 text-sm sm:grid-cols-2">
+                    <div>
+                      <dt className="font-semibold text-slate-900">Official Support Email</dt>
+                      <dd className="mt-1">
+                        <a
+                          href={`mailto:${OFFICIAL_SUPPORT_EMAIL}`}
+                          className="break-all text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+                        >
+                          {OFFICIAL_SUPPORT_EMAIL}
+                        </a>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="font-semibold text-slate-900">Privacy Contact Email</dt>
+                      <dd className="mt-1">
+                        <a
+                          href={`mailto:${PRIVACY_CONTACT_EMAIL}`}
+                          className="break-all text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+                        >
+                          {PRIVACY_CONTACT_EMAIL}
+                        </a>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="font-semibold text-slate-900">Registered Address</dt>
+                      <dd className="mt-1 text-slate-700">{REGISTERED_ADDRESS}</dd>
+                    </div>
+                  </dl>
+                )}
               </section>
             ))}
 
@@ -359,7 +416,7 @@ export default function TermsAcceptance({ user, onAccepted, onDecline }) {
             </button>
             <button
               type="submit"
-              disabled={!accepted || submitting || loadingVersion || !requiredTermsVersion}
+              disabled={!accepted || submitting || loadingVersion || !requiredTermsVersion || !termsLastUpdated}
               className="min-h-11 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? "Saving acceptance..." : "Accept Terms and Continue"}
