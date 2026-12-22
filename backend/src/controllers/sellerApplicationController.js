@@ -104,12 +104,6 @@ export const submitSellerApplication = async (req, res) => {
     });
   }
 
-  if (!req.user.isVerifiedStudent) {
-    return res.status(403).json({
-      message: "Student verification is required to apply as a seller.",
-    });
-  }
-
   try {
     const existing = await SellerApplication.findOne({ seller: req.user._id });
     if (existing?.status === "SUSPENDED") {
@@ -308,11 +302,10 @@ export const reviewSellerApplication = async (req, res) => {
       return res.status(409).json({ message: "This seller application can no longer be reviewed in its current state." });
     }
     if (status === "APPROVED" && (
-      !application.seller ||
-      !application.seller.isVerifiedStudent ||
+      !application.seller?._id ||
       application.seller.isRestricted
     )) {
-      return res.status(403).json({ message: "Only an unrestricted, verified student can be approved as a seller." });
+      return res.status(403).json({ message: "Only an existing, unrestricted account can be approved as a seller." });
     }
     const historyEntries = [];
     if (application.history.length === 0) {

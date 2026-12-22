@@ -691,7 +691,7 @@ function AdminDashboard({ onProfile }) {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h4 className="text-lg font-extrabold">Campus seller applications</h4>
-              <p className="mt-1 text-sm text-slate-500">Approve only unrestricted, verified students. Rejected or suspended applicants cannot manage seller listings or payouts.</p>
+              <p className="mt-1 text-sm text-slate-500">Approve only existing, unrestricted seller accounts. Rejected or suspended applicants cannot manage seller listings or payouts.</p>
             </div>
             <label className="text-sm font-semibold">
               Application status
@@ -787,7 +787,7 @@ function AdminDashboard({ onProfile }) {
                     {application.status === "PENDING" && (
                       <button
                         type="button"
-                        disabled={sellerApplicationSavingId === application._id || !application.seller?.isVerifiedStudent || application.seller?.isRestricted}
+                        disabled={sellerApplicationSavingId === application._id || !application.seller?._id || application.seller?.isRestricted}
                         onClick={() => reviewSellerApplication(application, "APPROVED")}
                         className="min-h-10 rounded-lg bg-green-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40"
                       >

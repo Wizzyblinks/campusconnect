@@ -801,10 +801,6 @@ function App() {
         setMarketplaceError("Seller access is currently suspended.");
         return;
       }
-      if (!user.isVerifiedStudent) {
-        setMarketplaceError("Verify your student account before applying to sell.");
-        return;
-      }
       setSellerApplicationForm({
         businessName: "",
         applicantName: user?.name || "",
@@ -2340,13 +2336,19 @@ function App() {
                     ) : (
                       notifications.map((notification) => {
                         const destination = resolveNotificationDestination(notification);
+                        const notificationTitle = notification.type === "direct_message"
+                          ? `${notification.actor?.name || "Someone"} sent you a message`
+                          : notification.title;
+                        const notificationMessage = notification.type === "direct_message"
+                          ? "Open the conversation to read it."
+                          : notification.message;
                         const content = (
                           <>
                             <span className="block text-sm font-bold text-slate-800">
-                              {notification.title}
+                              {notificationTitle}
                             </span>
                             <span className="mt-1 block text-xs leading-5 text-slate-500">
-                              {notification.message}
+                              {notificationMessage}
                             </span>
                             <span className="mt-2 block text-[11px] text-slate-400">
                               {notification.createdAt
@@ -3403,8 +3405,6 @@ function App() {
                       setMarketplaceNotice("Your seller application is awaiting campus review.");
                     } else if (sellerStatus.application?.status === "SUSPENDED") {
                       setMarketplaceError("Seller access is currently suspended.");
-                    } else if (!user.isVerifiedStudent) {
-                      setMarketplaceError("Verify your student account before applying to sell.");
                     } else {
                       setSellerApplicationForm({
                         businessName: "",

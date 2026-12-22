@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import SellerApplication from "../src/models/SellerApplication.js";
 import { createRequireSeller } from "../src/middleware/requireSeller.js";
 import { submitSellerApplication } from "../src/controllers/sellerApplicationController.js";
 
@@ -53,11 +54,20 @@ test("seller-only middleware permits database-qualified approved and legacy sell
   }
 });
 
-test("seller application requires student verification before writing an application", async () => {
+test("unverified students can submit seller applications for review", async (context) => {
+  context.mock.method(SellerApplication, "findOne", async () => null);
+  context.mock.method(SellerApplication.prototype, "save", async function save() {
+    return this;
+  });
   const res = responseStub();
   await submitSellerApplication(
     {
-      user: { _id: "unverified-student", isVerifiedStudent: false },
+      user: {
+        _id: "unverified-student",
+        institution: "institution-id",
+        campus: "campus-id",
+        isVerifiedStudent: false,
+      },
       body: {
         businessName: "Campus Books",
         applicantName: "Student Applicant",
@@ -71,8 +81,9 @@ test("seller application requires student verification before writing an applica
     },
     res,
   );
-  assert.equal(res.statusCode, 403);
-  assert.match(res.body.message, /verification/i);
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.application.status, "PENDING");
+  assert.equal(res.body.application.history[0].status, "PENDING");
 });
 
 test("seller applications reject protected fields and incomplete contact details", async () => {
