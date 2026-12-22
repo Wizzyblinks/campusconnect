@@ -6,7 +6,7 @@ import VibeCheckInteraction from "../models/VibeCheckInteraction.js";
 import {
   loadAuthorizedConversation,
   canSendInConversation,
-  isVerifiedMessagingAccount,
+  activateLegacyConversation,
   MessagingError,
   persistDirectMessage,
 } from "../services/directMessageService.js";
@@ -31,7 +31,7 @@ export const searchMessageRecipients = async (req, res) => {
     const search = req.query.search;
     if (typeof search !== "string" || search.trim().length < 2 || search.length > 80) {
       return res.status(400).json({
-        message: "Enter at least two characters to search for students",
+        message: "Enter at least two characters to search for users",
       });
     }
 
@@ -43,14 +43,13 @@ export const searchMessageRecipients = async (req, res) => {
     const filters = {
       _id: { $ne: req.user._id },
       isRestricted: { $ne: true },
-      role: "student",
       $or: [
         { name: { $regex: escaped, $options: "i" } },
         { username: { $regex: escaped, $options: "i" } },
       ],
     };
     const candidates = await User.find(filters)
-      .select("name username profile.avatar isVerifiedStudent isOnline")
+      .select("name username profile.avatar isOnline")
       .sort({ name: 1 })
       .limit(20)
       .lean();
@@ -62,7 +61,7 @@ export const searchMessageRecipients = async (req, res) => {
       $or: candidates.map((candidate) => ({
         participants: candidate._id,
       })),
-    }).select("participants status");
+    }).select("participants");
     const existingByUser = new Map();
     existing.forEach((conversation) => {
       const other = conversation.participants.find(
@@ -80,13 +79,12 @@ export const searchMessageRecipients = async (req, res) => {
       users.push({
         ...candidate,
         conversationId: conversation?._id || null,
-        conversationStatus: conversation?.status || null,
       });
     }
     return res.json({ users });
   } catch (error) {
     console.error("Search message recipients error:", error.message);
-    return res.status(500).json({ message: "Failed to search students" });
+    return res.status(500).json({ message: "Failed to search users" });
   }
 };
 
@@ -116,18 +114,6 @@ export const startConversation = async (req, res) => {
       });
     }
 
-    if (sender.role !== "student" || receiver.role !== "student") {
-      return res.status(404).json({
-        message: "Student not found",
-      });
-    }
-
-    if (!isVerifiedMessagingAccount(sender)) {
-      return res.status(403).json({
-        message: "Paid verified user required.",
-      });
-    }
-
     if (sender.isRestricted || receiver.isRestricted) {
       return res.status(403).json({
         message: "Messaging is unavailable for this account",
@@ -152,9 +138,10 @@ export const startConversation = async (req, res) => {
     });
 
     if (existingConversation) {
+      const activeConversation = await activateLegacyConversation(existingConversation);
       return res.status(200).json({
-        message: "Conversation already exists",
-        conversation: existingConversation,
+        message: "Conversation opened",
+        conversation: activeConversation,
       });
     }
 
@@ -162,27 +149,11 @@ export const startConversation = async (req, res) => {
       participants: [senderId, receiverId],
       initiatedBy: senderId,
       participantPair,
-      status: "PENDING",
-    });
-
-    const io = req.app.get("io");
-    io?.to(`user:${receiverId}`).emit("dm:request", {
-      conversationId: conversation._id,
-    });
-    await safelyCreateNotification({
-      io,
-      recipient: receiverId,
-      actor: senderId,
-      type: "direct_message",
-      title: `${sender.name} sent you a message request`,
-      message: "Open Messages to accept or decline the request.",
-      targetType: "conversation",
-      targetId: conversation._id,
-      sourceId: conversation._id,
+      status: "ACCEPTED",
     });
 
     return res.status(201).json({
-      message: "Conversation request sent",
+      message: "Conversation opened",
       conversation,
     });
   } catch (error) {
@@ -198,9 +169,10 @@ export const startConversation = async (req, res) => {
           participantPair,
         });
         if (existingConversation) {
+          const activeConversation = await activateLegacyConversation(existingConversation);
           return res.status(200).json({
-            message: "Conversation already exists",
-            conversation: existingConversation,
+            message: "Conversation opened",
+            conversation: activeConversation,
           });
         }
       } catch (lookupError) {
@@ -211,124 +183,6 @@ export const startConversation = async (req, res) => {
 
     return res.status(500).json({
       message: "Failed to start conversation",
-    });
-  }
-};
-
-export const acceptConversation = async (req, res) => {
-  try {
-    const { conversationId } = req.params;
-
-    const conversation = await Conversation.findById(conversationId);
-
-    if (!conversation) {
-      return res.status(404).json({
-        message: "Conversation not found",
-      });
-    }
-
-    const isParticipant = conversation.participants.some(
-      (participant) => participant.toString() === req.user._id.toString(),
-    );
-
-    if (!isParticipant) {
-      return res.status(403).json({
-        message: "You are not part of this conversation",
-      });
-    }
-
-    if (conversation.status !== "PENDING") {
-      return res.status(400).json({
-        message: "This conversation request is no longer pending",
-      });
-    }
-
-    if (conversation.initiatedBy.toString() === req.user._id.toString()) {
-      return res.status(403).json({
-        message: "Only the recipient can accept this request",
-      });
-    }
-
-    if (await getMessagingBlock(req.user._id, conversation.initiatedBy)) {
-      return res.status(403).json({
-        message: "This conversation cannot be accepted because a participant is blocked",
-      });
-    }
-
-    conversation.status = "ACCEPTED";
-
-    await conversation.save();
-
-    req.app
-      .get("io")
-      ?.to(`user:${conversation.initiatedBy}`)
-      .emit("dm:request-updated", { conversationId, status: "ACCEPTED" });
-
-    res.json({
-      message: "Conversation request accepted",
-      conversation,
-    });
-  } catch (error) {
-    console.error("Accept conversation error:", error);
-
-    res.status(500).json({
-      message: "Failed to accept conversation",
-    });
-  }
-};
-
-export const declineConversation = async (req, res) => {
-  try {
-    const { conversationId } = req.params;
-
-    const conversation = await Conversation.findById(conversationId);
-
-    if (!conversation) {
-      return res.status(404).json({
-        message: "Conversation not found",
-      });
-    }
-
-    const isParticipant = conversation.participants.some(
-      (participant) => participant.toString() === req.user._id.toString(),
-    );
-
-    if (!isParticipant) {
-      return res.status(403).json({
-        message: "You are not part of this conversation",
-      });
-    }
-
-    if (conversation.status !== "PENDING") {
-      return res.status(400).json({
-        message: "This conversation request is no longer pending",
-      });
-    }
-
-    if (conversation.initiatedBy.toString() === req.user._id.toString()) {
-      return res.status(403).json({
-        message: "Only the recipient can decline this request",
-      });
-    }
-
-    conversation.status = "DECLINED";
-
-    await conversation.save();
-
-    req.app
-      .get("io")
-      ?.to(`user:${conversation.initiatedBy}`)
-      .emit("dm:request-updated", { conversationId, status: "DECLINED" });
-
-    res.json({
-      message: "Conversation request declined",
-      conversation,
-    });
-  } catch (error) {
-    console.error("Decline conversation error:", error);
-
-    res.status(500).json({
-      message: "Failed to decline conversation",
     });
   }
 };
@@ -392,7 +246,6 @@ export const sendDirectMessage = async (req, res) => {
     const { conversation, receiverId } = await loadAuthorizedConversation(
       conversationId,
       req.user._id,
-      { requireVerifiedSender: true },
     );
     const existingMessage = typeof req.body?.clientMessageId === "string"
       ? await DirectMessage.findOne({
@@ -408,27 +261,10 @@ export const sendDirectMessage = async (req, res) => {
         { privateAsset: true },
       );
     }
-    const hasRequestMessage = conversation.status === "PENDING"
-      ? Boolean(await DirectMessage.exists({
-          conversation: conversation._id,
-          isRequestMessage: true,
-        }))
-      : false;
-    const isRequestMessageRetry = conversation.status === "PENDING"
-      ? Boolean(await DirectMessage.exists({
-          conversation: conversation._id,
-          sender: req.user._id,
-          clientMessageId: req.body?.clientMessageId,
-          isRequestMessage: true,
-        }))
-      : false;
-    if (
-      !canSendInConversation(conversation, req.user._id, hasRequestMessage) &&
-      !isRequestMessageRetry
-    ) {
+    if (!canSendInConversation(conversation)) {
       throw new MessagingError(
         403,
-        "You can send one introductory message with a request; further messages require acceptance.",
+        "This conversation is unavailable while it is under review.",
       );
     }
     const populatedMessage = existingMessage
@@ -444,7 +280,6 @@ export const sendDirectMessage = async (req, res) => {
           receiverId,
           content: req.body?.message,
           clientMessageId: req.body?.clientMessageId,
-          isRequestMessage: conversation.status === "PENDING",
           imageUrl: uploadedImage?.url || "",
           imagePublicId: uploadedImage?.publicId || "",
           imageFormat: uploadedImage?.format || "",
@@ -470,9 +305,7 @@ export const sendDirectMessage = async (req, res) => {
       message: "Open the conversation to read it.",
       targetType: "conversation",
       targetId: conversation._id,
-      sourceId: conversation.status === "PENDING"
-        ? conversation._id
-        : populatedMessage._id,
+      sourceId: populatedMessage._id,
     });
     if (io) {
       const payload = { conversationId, message: responseMessage };
@@ -505,10 +338,17 @@ export const sendDirectMessage = async (req, res) => {
 
 export const getMyConversations = async (req, res) => {
   try {
+    await Conversation.updateMany(
+      {
+        participants: req.user._id,
+        status: { $in: ["PENDING", "DECLINED"] },
+      },
+      { $set: { status: "ACCEPTED" } },
+    );
     const conversations = await Conversation.find({
       participants: req.user._id,
     })
-      .populate("participants", "name username profile.avatar isVerifiedStudent isOnline")
+      .populate("participants", "name username profile.avatar isOnline")
       .populate({
         path: "lastMessage",
         select: "message sender receiver createdAt isRead",

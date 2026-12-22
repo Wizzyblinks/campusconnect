@@ -24,7 +24,7 @@ const conversationSchema = new mongoose.Schema(
     status: {
       type: String,
       enum: ["PENDING", "ACCEPTED", "DECLINED", "REPORTED"],
-      default: "PENDING",
+      default: "ACCEPTED",
     },
 
     lastMessage: {

@@ -7,8 +7,6 @@ import protect from "../middleware/authMiddleware.js";
 
 import {
   startConversation,
-  acceptConversation,
-  declineConversation,
   reportConversation,
   sendDirectMessage,
   getMyConversations,
@@ -42,18 +40,6 @@ router.patch(
   "/conversations/:conversationId/read",
   protect,
   markConversationRead,
-);
-
-router.patch(
-  "/conversations/:conversationId/accept",
-  protect,
-  acceptConversation,
-);
-
-router.patch(
-  "/conversations/:conversationId/decline",
-  protect,
-  declineConversation,
 );
 
 router.patch(

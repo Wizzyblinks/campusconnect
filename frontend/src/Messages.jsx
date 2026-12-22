@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
-  Check,
   Image as ImageIcon,
   LoaderCircle,
   MessageCircle,
   Search,
   Send,
   ShieldAlert,
-  X,
 } from "lucide-react";
 import { apiRequest, getFriendlyErrorMessage } from "./services/api.js";
 import {
@@ -72,7 +70,6 @@ export default function Messages({
   const [messageImage, setMessageImage] = useState(null);
   const [messageImagePreview, setMessageImagePreview] = useState("");
   const [sending, setSending] = useState(false);
-  const [requestUpdating, setRequestUpdating] = useState(false);
   const [onlineUsers, setOnlineUsers] = useState(new Set());
   const [mobileShowConversation, setMobileShowConversation] = useState(false);
   const [socketConnected, setSocketConnected] = useState(Boolean(socket?.connected));
@@ -163,7 +160,6 @@ export default function Messages({
       }
       refreshConversations();
     };
-    const onRequest = () => refreshConversations();
     const onRead = ({ readerId } = {}) => {
       if (readerId) {
         setMessages((current) => current.map((message) =>
@@ -193,8 +189,6 @@ export default function Messages({
     socket.on("connect_error", onConnectError);
     socket.on("dm:new", onMessage);
     socket.on("dm:preview", onMessage);
-    socket.on("dm:request", onRequest);
-    socket.on("dm:request-updated", onRequest);
     socket.on("dm:read", onRead);
     socket.on("dm:error", onSocketError);
     socket.on("presence:update", onPresence);
@@ -205,8 +199,6 @@ export default function Messages({
       socket.off("connect_error", onConnectError);
       socket.off("dm:new", onMessage);
       socket.off("dm:preview", onMessage);
-      socket.off("dm:request", onRequest);
-      socket.off("dm:request-updated", onRequest);
       socket.off("dm:read", onRead);
       socket.off("dm:error", onSocketError);
       socket.off("presence:update", onPresence);
@@ -222,30 +214,14 @@ export default function Messages({
     ? otherParticipant(activeConversation, user._id)
     : null;
   const isAccepted = activeConversation?.status === "ACCEPTED";
-  const isOutgoingPending =
-    activeConversation?.status === "PENDING" &&
-    String(activeConversation.initiatedBy) === String(user._id);
   const messagingRestriction = user.isRestricted
     ? "Messaging is unavailable for this account."
-    : user.role !== "student"
-      ? "Messaging is available to student accounts."
-      : user.isVerifiedStudent !== true
-        ? "Paid student verification is required to start or send messages."
-        : "";
+    : "";
   const canInitiateConversation = !messagingRestriction;
-  const canSendMessage =
-    canInitiateConversation &&
-    (isAccepted ||
-      (isOutgoingPending && !loadingMessages && messages.length === 0));
+  const canSendMessage = canInitiateConversation && isAccepted;
   const visibleConversations = useMemo(
     () => filterConversations(conversations, user._id, search),
     [conversations, search, user._id],
-  );
-  const pendingConversations = visibleConversations.filter(
-    (conversation) => conversation.status === "PENDING",
-  );
-  const otherConversations = visibleConversations.filter(
-    (conversation) => conversation.status !== "PENDING",
   );
 
   useEffect(() => {
@@ -313,7 +289,7 @@ export default function Messages({
         if (!cancelled) setSearchResults(Array.isArray(data.users) ? data.users : []);
       } catch (error) {
         if (!cancelled) {
-          setSearchError(error.message || "Could not search students.");
+          setSearchError(error.message || "Could not search users.");
           setSearchResults([]);
         }
       } finally {
@@ -340,7 +316,7 @@ export default function Messages({
   const startConversation = useCallback(async (recipient) => {
     const recipientId = recipient?._id || recipient?.id;
     if (typeof recipientId !== "string" || !recipientId) {
-      setMessageError("This student account is unavailable.");
+      setMessageError("This user account is unavailable.");
       return;
     }
     if (String(recipientId) === String(user._id)) {
@@ -367,7 +343,7 @@ export default function Messages({
       }
       setSearch("");
       setSearchResults([]);
-      setNotice(data.message || "Conversation request sent.");
+      setNotice(data.message || "Conversation opened.");
       if (conversation) {
         setConversations((current) =>
           current.some((item) => String(item._id) === String(id))
@@ -420,24 +396,6 @@ export default function Messages({
     conversations,
     onInitialConversationHandled,
   ]);
-
-  async function updateRequest(action) {
-    if (!activeId || requestUpdating) return;
-    setRequestUpdating(true);
-    setMessageError("");
-    try {
-      const data = await apiRequest(
-        `/api/messages/conversations/${activeId}/${action}`,
-        { method: "PATCH" },
-      );
-      setNotice(data.message || "Conversation request updated.");
-      await refreshConversations();
-    } catch (error) {
-      setMessageError(error.message || "Could not update the request.");
-    } finally {
-      setRequestUpdating(false);
-    }
-  }
 
   async function reportConversation() {
     if (!activeId) return;
@@ -501,9 +459,6 @@ export default function Messages({
     }
   }
 
-  const incomingPending = (conversation) =>
-    conversation.status === "PENDING" &&
-    String(conversation.initiatedBy) !== String(user._id);
   const unreadTotal = conversations.reduce(
     (total, conversation) => total + (conversation.unreadCount || 0),
     0,
@@ -526,7 +481,7 @@ export default function Messages({
         <button
           type="button"
           onClick={() => onProfile?.(participant)}
-          aria-label={`Open ${participant?.name || "student"}'s profile`}
+          aria-label={`Open ${participant?.name || "user"}'s profile`}
           className="shrink-0 rounded-full"
         >
           <Avatar
@@ -553,13 +508,9 @@ export default function Messages({
             onClick={() => openConversation(String(conversation._id))}
             className="mt-1 block w-full truncate text-left text-xs text-slate-500 hover:text-blue-700"
           >
-            {conversation.status === "PENDING"
-              ? incomingPending(conversation)
-                ? "Incoming conversation request"
-                : "Request sent"
-              : conversation.status === "REPORTED"
-                ? "Reported conversation"
-                : conversation.lastMessage?.message || "No messages yet"}
+            {conversation.status === "REPORTED"
+              ? "Reported conversation"
+              : conversation.lastMessage?.message || "No messages yet"}
           </button>
         </div>
         {conversation.unreadCount > 0 && (
@@ -577,7 +528,7 @@ export default function Messages({
         <div>
           <h3 className="text-xl font-extrabold">Messages</h3>
           <p className="mt-1 text-sm text-slate-500">
-            Private conversations with students across Campus Connect.
+            Private conversations with people across Campus Connect.
           </p>
         </div>
         <span className="mt-3 self-start rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700 sm:mt-0">
@@ -626,8 +577,8 @@ export default function Messages({
               <input
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search conversations or students"
-                aria-label="Search conversations or students"
+                placeholder="Search conversations or people"
+                aria-label="Search conversations or people"
                 className="w-full min-w-0 bg-transparent text-sm outline-none"
               />
             </label>
@@ -652,7 +603,7 @@ export default function Messages({
                       </button>
                       <button
                         type="button"
-                        disabled={!candidate.conversationId && !canInitiateConversation}
+                        disabled={!canInitiateConversation}
                         onClick={() =>
                           candidate.conversationId
                             ? openConversation(candidate.conversationId)
@@ -660,11 +611,9 @@ export default function Messages({
                         }
                         className="block text-left text-xs text-slate-500 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-70"
                       >
-                        {candidate.conversationStatus
-                          ? `${candidate.conversationStatus.toLowerCase()} conversation`
-                          : canInitiateConversation
-                            ? "Start conversation"
-                            : "Verification required"}
+                        {canInitiateConversation
+                          ? candidate.conversationId ? "Open conversation" : "Message"
+                          : "Messaging unavailable"}
                       </button>
                     </div>
                   </div>
@@ -678,7 +627,7 @@ export default function Messages({
               !conversationError &&
               visibleConversations.length === 0 &&
               searchResults.length === 0 && (
-                <p className="mt-3 text-xs text-slate-500">No matching students found.</p>
+                <p className="mt-3 text-xs text-slate-500">No matching users found.</p>
               )}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -690,7 +639,7 @@ export default function Messages({
                 <MessageCircle size={30} className="mx-auto text-blue-600" />
                 <p className="mt-3 text-sm font-bold">No conversations yet</p>
                 <p className="mt-1 text-xs leading-5 text-slate-500">
-                  Search for a student above to send a conversation request.
+                  Search for someone above to send a message.
                 </p>
               </div>
             )}
@@ -711,29 +660,14 @@ export default function Messages({
                   No conversations match “{search.trim()}”.
                 </p>
               )}
-            {pendingConversations.length > 0 && (
-              <div>
-                <h4 className="sticky top-0 z-10 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                  Requests
-                </h4>
-                {pendingConversations.map((conversation) => renderConversation(conversation))}
-              </div>
-            )}
-            {otherConversations.length > 0 && (
-              <div>
-                <h4 className="sticky top-0 z-10 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                  Conversations
-                </h4>
-                {otherConversations.map((conversation) => renderConversation(conversation))}
-              </div>
-            )}
+            {visibleConversations.map((conversation) => renderConversation(conversation))}
           </div>
         </aside>
 
         <div className={`${!mobileShowConversation ? "hidden lg:flex" : "flex"} min-h-0 min-w-0 flex-col`}>
           {!activeConversation ? (
             <div className="m-auto p-8 text-center text-sm text-slate-500">
-              Select a conversation or search for a student.
+              Select a conversation or search for a person.
             </div>
           ) : (
             <>
@@ -746,7 +680,7 @@ export default function Messages({
                 >
                   <ArrowLeft size={18} />
                 </button>
-                <button type="button" onClick={() => onProfile?.(activeOther)} aria-label={`Open ${activeOther?.name || "student"}'s profile`} className="shrink-0 rounded-full">
+                <button type="button" onClick={() => onProfile?.(activeOther)} aria-label={`Open ${activeOther?.name || "user"}'s profile`} className="shrink-0 rounded-full">
                   <Avatar
                     name={activeOther?.name}
                     image={activeOther?.profile?.avatar}
@@ -754,15 +688,17 @@ export default function Messages({
                   />
                 </button>
                 <div className="min-w-0 flex-1">
-                  <button type="button" onClick={() => onProfile?.(activeOther)} className="max-w-full truncate text-left font-bold hover:text-blue-700 hover:underline">{activeOther?.name || "Student"}</button>
+                  <button type="button" onClick={() => onProfile?.(activeOther)} className="max-w-full truncate text-left font-bold hover:text-blue-700 hover:underline">{activeOther?.name || "User"}</button>
                   <p className="mt-0.5 text-xs text-slate-500">
                     {!socketConnected
                       ? "Live connection unavailable · messages still send over the API"
-                      : activeConversation.status === "ACCEPTED"
-                      ? onlineUsers.has(String(activeOther?._id))
-                        ? "Online"
-                        : "Conversation accepted"
-                      : activeConversation.status?.toLowerCase() || "conversation"}
+                      : activeConversation.status === "REPORTED"
+                        ? "Unavailable while under review"
+                        : activeConversation.status === "ACCEPTED"
+                          ? onlineUsers.has(String(activeOther?._id))
+                            ? "Online"
+                            : "Offline"
+                          : "Conversation unavailable"}
                   </p>
                 </div>
                 <button
@@ -776,27 +712,6 @@ export default function Messages({
                 </button>
               </header>
 
-              {incomingPending(activeConversation) && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 p-4">
-                  <p className="text-sm text-amber-900">Accept this conversation request?</p>
-                  <div className="flex gap-2">
-                    <button type="button" disabled={requestUpdating} onClick={() => updateRequest("accept")} className="inline-flex items-center gap-1 rounded-lg bg-green-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-                      <Check size={14} /> Accept
-                    </button>
-                    <button type="button" disabled={requestUpdating} onClick={() => updateRequest("decline")} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-bold text-red-700 disabled:opacity-50">
-                      <X size={14} /> Decline
-                    </button>
-                  </div>
-                </div>
-              )}
-              {activeConversation.status === "PENDING" &&
-                !incomingPending(activeConversation) && (
-                  <p className="border-b border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                    {messages.length === 0
-                      ? "Send one introductory message. You can continue messaging after the other student accepts."
-                      : "Your request is waiting for the other student. You can send more messages after acceptance."}
-                  </p>
-                )}
               {activeConversation.status === "REPORTED" && (
                 <p className="border-b border-red-200 bg-red-50 p-4 text-sm text-red-800">
                   This conversation was reported and is unavailable while it is reviewed.
@@ -874,11 +789,7 @@ export default function Messages({
                     }
                   }}
                   placeholder={
-                    isAccepted
-                      ? "Write a message..."
-                      : canSendMessage
-                        ? "Write your introductory message..."
-                        : "Accept the conversation to message"
+                    canSendMessage ? "Write a message..." : "Messaging is unavailable"
                   }
                   className="max-h-32 min-h-11 flex-1 resize-y rounded-xl border border-slate-200 px-3 py-3 text-sm outline-none focus:border-blue-400 disabled:bg-slate-100"
                 />

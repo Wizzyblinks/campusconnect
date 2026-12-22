@@ -7,12 +7,13 @@ import User from "../src/models/User.js";
 import VibeCheckInteraction from "../src/models/VibeCheckInteraction.js";
 import {
   getConversationMessages,
+  reportConversation,
+  searchMessageRecipients,
   startConversation,
 } from "../src/controllers/messageController.js";
 import { isConversationParticipant } from "../src/services/conversationAccess.js";
 import {
   canSendInConversation,
-  isVerifiedMessagingAccount,
   loadAuthorizedConversation,
 } from "../src/services/directMessageService.js";
 
@@ -53,24 +54,26 @@ test("unauthorized conversation readers are denied before private messages are l
   assert.equal(messageLookup.mock.callCount(), 0);
 });
 
-test("starting a conversation reuses an existing participant pair", async (context) => {
+test("unverified registered users can open an existing legacy conversation", async (context) => {
   const senderId = new mongoose.Types.ObjectId();
   const receiverId = new mongoose.Types.ObjectId();
   const existingConversation = {
     _id: new mongoose.Types.ObjectId(),
     participants: [senderId, receiverId],
-    status: "ACCEPTED",
+    status: "PENDING",
   };
+  const activeConversation = { ...existingConversation, status: "ACCEPTED" };
   const sender = {
     _id: senderId,
     name: "Sender",
-    role: "student",
-    isVerifiedStudent: true,
+    role: "admin",
+    isVerifiedStudent: false,
     isRestricted: false,
   };
   const receiver = {
     _id: receiverId,
-    role: "student",
+    role: "admin",
+    isVerifiedStudent: false,
     isRestricted: false,
   };
   context.mock.method(User, "findById", async (id) =>
@@ -78,6 +81,11 @@ test("starting a conversation reuses an existing participant pair", async (conte
   );
   context.mock.method(VibeCheckInteraction, "exists", async () => false);
   context.mock.method(Conversation, "findOne", async () => existingConversation);
+  const activateConversation = context.mock.method(
+    Conversation,
+    "findOneAndUpdate",
+    async () => activeConversation,
+  );
   const createConversation = context.mock.method(Conversation, "create");
   const res = {
     statusCode: 200,
@@ -98,11 +106,66 @@ test("starting a conversation reuses an existing participant pair", async (conte
   }, res);
 
   assert.equal(res.statusCode, 200);
-  assert.equal(res.body.conversation, existingConversation);
+  assert.equal(res.body.conversation, activeConversation);
+  assert.equal(activateConversation.mock.callCount(), 1);
   assert.equal(createConversation.mock.callCount(), 0);
 });
 
-test("students cannot start a conversation with themselves", async () => {
+test("an unverified registered user can create an immediately accepted conversation", async (context) => {
+  const senderId = new mongoose.Types.ObjectId();
+  const receiverId = new mongoose.Types.ObjectId();
+  const sender = { isRestricted: false, role: "student", isVerifiedStudent: false };
+  const receiver = { isRestricted: false, role: "admin", isVerifiedStudent: false };
+  context.mock.method(User, "findById", async (id) =>
+    String(id) === String(senderId) ? sender : receiver
+  );
+  context.mock.method(VibeCheckInteraction, "exists", async () => false);
+  context.mock.method(Conversation, "findOne", async () => null);
+  const createdConversation = {
+    _id: new mongoose.Types.ObjectId(),
+    participants: [senderId, receiverId],
+    status: "ACCEPTED",
+  };
+  const createConversation = context.mock.method(
+    Conversation,
+    "create",
+    async (values) => {
+      assert.equal(values.status, "ACCEPTED");
+      return createdConversation;
+    },
+  );
+  const socketEvents = [];
+  const res = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+
+  await startConversation({
+    user: { _id: senderId },
+    body: { receiverId: receiverId.toString() },
+    app: {
+      get: () => ({
+        to: (room) => ({
+          emit: (event) => socketEvents.push({ room, event }),
+        }),
+      }),
+    },
+  }, res);
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.conversation, createdConversation);
+  assert.equal(createConversation.mock.callCount(), 1);
+  assert.deepEqual(socketEvents, []);
+});
+
+test("users cannot start a conversation with themselves", async () => {
   const userId = new mongoose.Types.ObjectId();
   const res = {
     statusCode: 200,
@@ -126,76 +189,171 @@ test("students cannot start a conversation with themselves", async () => {
   assert.equal(res.body.message, "You cannot message yourself");
 });
 
-test("pending message requests allow one introductory message only from the initiator", () => {
-  const conversation = {
-    status: "PENDING",
-    initiatedBy: "student-one",
-  };
-  assert.equal(canSendInConversation(conversation, "student-one", false), true);
-  assert.equal(canSendInConversation(conversation, "student-one", true), false);
-  assert.equal(canSendInConversation(conversation, "student-two", false), false);
-  assert.equal(
-    canSendInConversation({ ...conversation, status: "ACCEPTED" }, "student-two", true),
-    true,
-  );
-  assert.equal(
-    canSendInConversation({ ...conversation, status: "DECLINED" }, "student-one"),
-    false,
-  );
-});
-
-test("direct messaging requires a verified, unrestricted student account", () => {
-  assert.equal(isVerifiedMessagingAccount({
-    role: "student",
-    isVerifiedStudent: true,
-    isRestricted: false,
-  }), true);
-  assert.equal(isVerifiedMessagingAccount({
-    role: "student",
-    isVerifiedStudent: false,
-  }), false);
-  assert.equal(isVerifiedMessagingAccount({
-    role: "student",
-    isVerifiedStudent: true,
-    isRestricted: true,
-  }), false);
-  assert.equal(isVerifiedMessagingAccount({
+test("message search includes registered users regardless of role or verification", async (context) => {
+  const currentUserId = new mongoose.Types.ObjectId();
+  const adminUser = {
+    _id: new mongoose.Types.ObjectId(),
+    name: "Campus Admin",
     role: "admin",
-    isVerifiedStudent: true,
-  }), false);
+    isVerifiedStudent: false,
+  };
+  context.mock.method(User, "findById", () => ({
+    select: async () => ({ _id: currentUserId }),
+  }));
+  context.mock.method(User, "find", (filters) => {
+    assert.equal(filters.role, undefined);
+    return {
+      select() {
+        return this;
+      },
+      sort() {
+        return this;
+      },
+      limit() {
+        return this;
+      },
+      lean: async () => [adminUser],
+    };
+  });
+  context.mock.method(Conversation, "find", () => ({
+    select: async () => [],
+  }));
+  context.mock.method(VibeCheckInteraction, "exists", async () => false);
+  const res = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+
+  await searchMessageRecipients({
+    query: { search: "Campus" },
+    user: { _id: currentUserId },
+  }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.users[0]._id, adminUser._id);
+  assert.equal(res.body.users[0].conversationId, null);
 });
 
-test("unverified recipients can read requests but cannot send messages", async (context) => {
+test("all participants can send in accepted conversations, but reported conversations stay locked", () => {
+  assert.equal(canSendInConversation({ status: "ACCEPTED" }), true);
+  assert.equal(canSendInConversation({ status: "PENDING" }), false);
+  assert.equal(canSendInConversation({ status: "DECLINED" }), false);
+  assert.equal(canSendInConversation({ status: "REPORTED" }), false);
+});
+
+test("unverified users can access pending and declined legacy conversations immediately", async (context) => {
   const conversationId = new mongoose.Types.ObjectId();
-  const readerId = new mongoose.Types.ObjectId();
-  const otherId = new mongoose.Types.ObjectId();
+  const senderId = new mongoose.Types.ObjectId();
+  const receiverId = new mongoose.Types.ObjectId();
   const conversation = {
     _id: conversationId,
-    participants: [readerId, otherId],
+    participants: [senderId, receiverId],
     status: "PENDING",
-    initiatedBy: otherId,
+    initiatedBy: senderId,
   };
-  const users = new Map([
-    [readerId.toString(), { role: "student", isVerifiedStudent: false }],
-    [otherId.toString(), { role: "student", isVerifiedStudent: true }],
-  ]);
   context.mock.method(Conversation, "findById", async () => conversation);
-  context.mock.method(User, "findById", (id) => ({
-    select: async () => users.get(id.toString()),
+  const activateConversation = context.mock.method(
+    Conversation,
+    "findOneAndUpdate",
+    async () => ({ ...conversation, status: "ACCEPTED" }),
+  );
+  context.mock.method(User, "findById", () => ({
+    select: async () => ({ role: "admin", isVerifiedStudent: false, isRestricted: false }),
   }));
   context.mock.method(VibeCheckInteraction, "exists", async () => false);
 
-  const authorized = await loadAuthorizedConversation(
-    conversationId.toString(),
-    readerId,
-  );
-  assert.equal(authorized.conversation, conversation);
-  await assert.rejects(
-    loadAuthorizedConversation(
+  for (const legacyStatus of ["PENDING", "DECLINED"]) {
+    conversation.status = legacyStatus;
+    const authorized = await loadAuthorizedConversation(
       conversationId.toString(),
-      readerId,
-      { requireVerifiedSender: true },
-    ),
-    (error) => error.status === 403,
+      receiverId,
+    );
+    assert.equal(authorized.conversation.status, "ACCEPTED");
+    assert.equal(canSendInConversation(authorized.conversation), true);
+  }
+  assert.equal(activateConversation.mock.callCount(), 2);
+});
+
+test("blocking and account restrictions still prevent direct messaging", async (context) => {
+  const conversationId = new mongoose.Types.ObjectId();
+  const senderId = new mongoose.Types.ObjectId();
+  const receiverId = new mongoose.Types.ObjectId();
+  const conversation = {
+    _id: conversationId,
+    participants: [senderId, receiverId],
+    status: "ACCEPTED",
+  };
+  context.mock.method(Conversation, "findById", async () => conversation);
+  context.mock.method(User, "findById", (id) => ({
+    select: async () => ({
+      isRestricted: String(id) === String(senderId),
+    }),
+  }));
+  context.mock.method(VibeCheckInteraction, "exists", async () => false);
+  await assert.rejects(
+    loadAuthorizedConversation(conversationId.toString(), senderId),
+    (error) => error.status === 403 && /unavailable for this account/.test(error.message),
   );
+});
+
+test("blocked participants cannot access an existing conversation", async (context) => {
+  const conversationId = new mongoose.Types.ObjectId();
+  const senderId = new mongoose.Types.ObjectId();
+  const receiverId = new mongoose.Types.ObjectId();
+  context.mock.method(Conversation, "findById", async () => ({
+    _id: conversationId,
+    participants: [senderId, receiverId],
+    status: "ACCEPTED",
+  }));
+  context.mock.method(User, "findById", () => ({
+    select: async () => ({ isRestricted: false }),
+  }));
+  context.mock.method(VibeCheckInteraction, "exists", async () => true);
+  await assert.rejects(
+    loadAuthorizedConversation(conversationId.toString(), senderId),
+    (error) => error.status === 403 && /unavailable for this conversation/.test(error.message),
+  );
+});
+
+test("conversation reporting still freezes messaging for moderation", async (context) => {
+  const conversationId = new mongoose.Types.ObjectId();
+  const reporterId = new mongoose.Types.ObjectId();
+  const otherId = new mongoose.Types.ObjectId();
+  const conversation = {
+    _id: conversationId,
+    participants: [reporterId, otherId],
+    status: "ACCEPTED",
+    save: async () => {},
+  };
+  context.mock.method(Conversation, "findById", async () => conversation);
+  const res = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+
+  await reportConversation({
+    params: { conversationId: conversationId.toString() },
+    body: { reason: "Please review this conversation" },
+    user: { _id: reporterId },
+  }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(conversation.status, "REPORTED");
+  assert.equal(conversation.reportedBy, reporterId);
+  assert.equal(conversation.moderationStatus, "OPEN");
+  assert.equal(canSendInConversation(conversation), false);
 });

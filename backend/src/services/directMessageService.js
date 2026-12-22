@@ -12,44 +12,37 @@ export class MessagingError extends Error {
   }
 }
 
-export const canSendInConversation = (
-  conversation,
-  userId,
-  hasRequestMessage = false,
-) =>
-  conversation?.status === "ACCEPTED" ||
-  (conversation?.status === "PENDING" &&
-    conversation.initiatedBy?.toString() === userId.toString() &&
-    !hasRequestMessage);
+export const canSendInConversation = (conversation) =>
+  conversation?.status === "ACCEPTED";
 
-export const isVerifiedMessagingAccount = (user) =>
-  user?.role === "student" &&
-  user.isVerifiedStudent === true &&
-  user.isRestricted !== true;
+export const activateLegacyConversation = async (conversation) => {
+  if (!["PENDING", "DECLINED"].includes(conversation?.status)) {
+    return conversation;
+  }
 
-export const loadAuthorizedConversation = async (
-  conversationId,
-  userId,
-  { requireAccepted = false, requireVerifiedSender = false } = {},
-) => {
+  const activatedConversation = await Conversation.findOneAndUpdate(
+    {
+      _id: conversation._id,
+      status: { $in: ["PENDING", "DECLINED"] },
+    },
+    { $set: { status: "ACCEPTED" } },
+    { new: true },
+  );
+  return activatedConversation || Conversation.findById(conversation._id);
+};
+
+export const loadAuthorizedConversation = async (conversationId, userId) => {
   if (!mongoose.isValidObjectId(conversationId)) {
     throw new MessagingError(400, "Invalid conversation ID");
   }
 
-  const conversation = await Conversation.findById(conversationId);
+  let conversation = await Conversation.findById(conversationId);
   if (!conversation) {
     throw new MessagingError(404, "Conversation not found");
   }
 
   if (!isConversationParticipant(conversation.participants, userId)) {
     throw new MessagingError(403, "You are not part of this conversation");
-  }
-
-  if (requireAccepted && conversation.status !== "ACCEPTED") {
-    throw new MessagingError(
-      403,
-      "You cannot send messages until the conversation request is accepted",
-    );
   }
 
   const receiverId = conversation.participants.find(
@@ -60,17 +53,11 @@ export const loadAuthorizedConversation = async (
   }
 
   const [sender, receiver] = await Promise.all([
-    User.findById(userId).select("isRestricted role isVerifiedStudent"),
-    User.findById(receiverId).select("isRestricted role"),
+    User.findById(userId).select("isRestricted"),
+    User.findById(receiverId).select("isRestricted"),
   ]);
   if (!sender || !receiver) {
     throw new MessagingError(404, "Conversation participant not found");
-  }
-  if (sender.role !== "student" || receiver.role !== "student") {
-    throw new MessagingError(403, "Messaging is limited to student accounts");
-  }
-  if (requireVerifiedSender && !isVerifiedMessagingAccount(sender)) {
-    throw new MessagingError(403, "Paid verified user required.");
   }
   if (sender.isRestricted || receiver.isRestricted) {
     throw new MessagingError(403, "Messaging is unavailable for this account");
@@ -86,6 +73,9 @@ export const loadAuthorizedConversation = async (
     throw new MessagingError(403, "Messaging is unavailable for this conversation");
   }
 
+  conversation = await activateLegacyConversation(conversation);
+  if (!conversation) throw new MessagingError(404, "Conversation not found");
+
   return { conversation, receiverId };
 };
 
@@ -95,7 +85,6 @@ export const persistDirectMessage = async ({
   receiverId,
   content,
   clientMessageId,
-  isRequestMessage = false,
   imageUrl = "",
   imagePublicId = "",
   imageFormat = "",
@@ -140,7 +129,6 @@ export const persistDirectMessage = async ({
         imageFormat,
         imageDeliveryType,
         clientMessageId,
-        isRequestMessage,
       });
     } catch (error) {
       if (error.code !== 11000) {
@@ -151,12 +139,6 @@ export const persistDirectMessage = async ({
         sender: senderId,
         clientMessageId,
       });
-      if (!savedMessage && isRequestMessage) {
-        throw new MessagingError(
-          409,
-          "A message request can include only one introductory message.",
-        );
-      }
       if (!savedMessage) throw error;
     }
   }
