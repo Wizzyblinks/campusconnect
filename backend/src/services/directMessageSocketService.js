@@ -52,6 +52,7 @@ const directMessageSocketService = (io, socket) => {
       const { conversation, receiverId } = await loadAuthorizedConversation(
         conversationId,
         userId,
+        { requireVerifiedSender: true },
       );
       const hasRequestMessage = conversation.status === "PENDING"
         ? Boolean(await DirectMessage.exists({

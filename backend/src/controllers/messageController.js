@@ -392,6 +392,7 @@ export const sendDirectMessage = async (req, res) => {
     const { conversation, receiverId } = await loadAuthorizedConversation(
       conversationId,
       req.user._id,
+      { requireVerifiedSender: true },
     );
     const existingMessage = typeof req.body?.clientMessageId === "string"
       ? await DirectMessage.findOne({

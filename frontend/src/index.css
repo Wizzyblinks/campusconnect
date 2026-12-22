@@ -1,15 +1,22 @@
 @import "tailwindcss";
 
 @theme {
-  --color-primary: #1d4ed8;
-  --color-blue-600: #1d4ed8;
-  --color-blue-700: #1d4ed8;
-  --color-blue-800: #1e40af;
-  --color-ink: #0b1220;
-  --color-canvas: #f7f9fc;
+  --color-primary: #1457b8;
+  --color-primary-hover: #10458f;
+  --color-accent: #08a8c9;
+  --color-blue-600: #1b65c4;
+  --color-blue-700: #1457b8;
+  --color-blue-800: #10458f;
+  --color-ink: #142238;
+  --color-canvas: #f4f7fb;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.25rem;
 }
 
 :root {
+  --cc-page-bg: #f4f7fb;
+  --cc-text: #142238;
+  --cc-focus: #078eae;
   font-family:
     Inter,
     ui-sans-serif,
@@ -18,8 +25,8 @@
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
-  color: #0b1220;
-  background: #f7f9fc;
+  color: var(--cc-text);
+  background: var(--cc-page-bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -41,7 +48,8 @@ body {
   min-width: 320px;
   min-height: 100dvh;
   overflow-x: clip;
-  background: #f7f9fc;
+  color: var(--cc-text);
+  background: var(--cc-page-bg);
 }
 
 button,
@@ -59,8 +67,16 @@ button:disabled {
 }
 
 button:focus-visible,
-a:focus-visible {
-  outline: 2px solid #1d4ed8;
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--cc-focus);
+  outline-offset: 2px;
+}
+
+.message-attachment-control:has(input:focus-visible) {
+  outline: 2px solid var(--cc-focus);
   outline-offset: 2px;
 }
 
@@ -84,14 +100,17 @@ a:focus-visible {
 }
 
 .dark {
+  --cc-page-bg: #0b1220;
+  --cc-text: #e2e8f0;
+  --cc-focus: #67e8f9;
   color-scheme: dark;
   background-color: #0b1220;
 }
 
 .dark body,
 .dark #root {
-  color: #e2e8f0;
-  background: #0b1220;
+  color: var(--cc-text);
+  background: var(--cc-page-bg);
 }
 
 .dark body {
@@ -228,11 +247,16 @@ a:focus-visible {
 .dark .text-blue-700,
 .dark .text-blue-800,
 .dark .text-blue-900,
+.dark .text-primary,
 .dark .text-indigo-600,
 .dark .text-indigo-700,
 .dark .text-indigo-800,
 .dark .text-indigo-900 {
   color: #93c5fd;
+}
+
+.dark .border-primary {
+  border-color: #5b8dcc;
 }
 
 .dark .text-green-700,
@@ -360,5 +384,16 @@ a:focus-visible {
 @media (max-width: 360px) {
   .mobile-bottom-navigation span:last-of-type {
     font-size: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
   }
 }

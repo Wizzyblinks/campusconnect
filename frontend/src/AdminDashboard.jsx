@@ -520,7 +520,7 @@ function AdminDashboard({ onProfile }) {
 
   return (
     <section className="space-y-5">
-      <header className="rounded-3xl bg-gradient-to-br from-slate-900 via-blue-950 to-blue-800 p-6 text-white sm:p-8">
+      <header className="rounded-3xl bg-slate-950 p-6 text-white sm:p-8">
         <div className="flex items-center gap-3">
           <img
             src={campusConnectLogo}

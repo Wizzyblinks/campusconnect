@@ -266,7 +266,7 @@ export function CampusServices({ user, onOpenProfile, onMessage }) {
 
   return (
     <section className="space-y-6">
-      <div className="rounded-3xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-800 p-6 text-white sm:p-8">
+      <div className="rounded-3xl bg-primary p-6 text-white sm:p-8">
         <p className="text-xs font-bold uppercase tracking-[0.2em] text-blue-100">
           Around your campus
         </p>

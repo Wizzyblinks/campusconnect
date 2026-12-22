@@ -25,6 +25,7 @@ import {
   validateDisplayName,
 } from "./services/userIdentity.js";
 import { hasAcceptedCurrentTerms } from "./services/termsAcceptance.js";
+import { resolveNotificationDestination } from "./services/notificationNavigation.js";
 import campusConnectLogo from "./assets/cclogo.jpeg";
 import {
   Home,
@@ -241,6 +242,7 @@ function App() {
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileNotice, setProfileNotice] = useState("");
   const [profileError, setProfileError] = useState("");
+  const [profileNavigationError, setProfileNavigationError] = useState("");
   const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [emailChangeForm, setEmailChangeForm] = useState({ email: "", currentPassword: "", otp: "" });
@@ -249,6 +251,7 @@ function App() {
   const [emailChangeNotice, setEmailChangeNotice] = useState("");
   const [emailChangeError, setEmailChangeError] = useState("");
   const [selectedSearchResult, setSelectedSearchResult] = useState(null);
+  const [selectedNotification, setSelectedNotification] = useState(null);
   const [profileMessageRecipientId, setProfileMessageRecipientId] = useState("");
   const [profileReturnPage, setProfileReturnPage] = useState("");
   const [followListDialog, setFollowListDialog] = useState(null);
@@ -296,6 +299,7 @@ function App() {
   const [notifications, setNotifications] = useState([]);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [notificationsError, setNotificationsError] = useState("");
+  const [notificationNavigationError, setNotificationNavigationError] = useState("");
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [notificationsReload, setNotificationsReload] = useState(0);
   const notificationIds = useRef(new Set());
@@ -1657,28 +1661,37 @@ function App() {
     const requestId = ++profileRequestId.current;
     setPostActionError("");
     setProfileError("");
+    setProfileNavigationError("");
     setProfileNotice("");
     const targetId = profileReference?._id || profileReference?.id || profileReference;
     if (!targetId) {
-      return;
+      setProfileNavigationError("This student's profile link is invalid.");
+      return false;
     }
 
     if (String(targetId) === String(user?._id || user?.id || "")) {
       setActivePage("Profile");
       setSelectedSearchResult(null);
-      return;
+      return true;
     }
 
     setSelectedSearchResult(null);
     try {
       const data = await apiRequest(`/api/discovery/profiles/${encodeURIComponent(String(targetId))}`);
       if (requestId === profileRequestId.current) {
+        if (!data.profile) {
+          throw new Error("That student profile is no longer available.");
+        }
         setSelectedSearchResult({ type: "students", item: data.profile });
+        return true;
       }
+      return false;
     } catch (error) {
       if (requestId === profileRequestId.current) {
         setProfileError(error.message || "We couldn't open that profile.");
+        setProfileNavigationError(error.message || "We couldn't open that profile.");
       }
+      return false;
     }
   }
 
@@ -1962,7 +1975,14 @@ function App() {
   }
 
   async function openNotification(notification) {
+    const destination = resolveNotificationDestination(notification);
+    if (!destination) {
+      setNotificationNavigationError("This notification doesn't have an available destination.");
+      return;
+    }
+
     setNotificationsError("");
+    setNotificationNavigationError("");
     if (!notification.readAt) {
       try {
         const data = await apiRequest(
@@ -1985,30 +2005,88 @@ function App() {
 
     setNotificationsOpen(false);
     setMobileMenuOpen(false);
-    if (notification.targetType === "conversation") {
-      setNotificationConversationId(String(notification.targetId));
-      setActivePage("Messages");
-      return;
-    }
-    if (notification.targetType === "user") {
-      await openUserProfile(notification.actor || notification.targetId);
-      return;
-    }
-    if (notification.targetType === "post") {
-      setActivePage("Home Feed");
-      try {
-        const data = await apiRequest(
-          `/api/posts/${encodeURIComponent(notification.targetId)}`,
-        );
+    setSelectedSearchResult(null);
+    setSelectedNotification(null);
+
+    try {
+      if (destination.type === "conversation") {
+        setNotificationConversationId(destination.id);
+        setActivePage("Messages");
+        return;
+      }
+      if (destination.type === "user") {
+        await openUserProfile(destination.id);
+        return;
+      }
+      if (destination.type === "post") {
+        const data = await apiRequest(`/api/posts/${encodeURIComponent(destination.id)}`);
+        if (!data.post || String(data.post._id) !== destination.id) {
+          throw new Error("This post is no longer available.");
+        }
         const post = normalizePost(data.post);
         setPosts((current) => current.some((item) => item.id === post.id)
           ? current.map((item) => item.id === post.id ? post : item)
           : [post, ...current]);
         setSelectedSearchResult({ type: "posts", item: post });
-      } catch (error) {
-        setPostActionError(error.message || "This post isn't available.");
+        setActivePage("Home Feed");
+        return;
       }
+      if (destination.type === "broadcast") {
+        setSelectedNotification(notification);
+        return;
+      }
+      if (destination.type === "news") {
+        const data = await apiRequest("/api/news/campus");
+        const news = Array.isArray(data.news)
+          ? data.news.find((item) => String(item._id) === destination.id)
+          : null;
+        if (!news) throw new Error("This campus news item is no longer available.");
+        setSelectedSearchResult({ type: "news", item: news });
+        setActivePage("Campus News");
+        return;
+      }
+      if (destination.type === "marketplace" || destination.type === "listing") {
+        const data = await apiRequest(`/api/marketplace/${encodeURIComponent(destination.id)}`);
+        if (!data.listing || String(data.listing._id) !== destination.id) {
+          throw new Error("This marketplace listing is no longer available.");
+        }
+        setSelectedSearchResult({ type: "marketplace", item: data.listing });
+        setActivePage("Marketplace");
+        return;
+      }
+      if (destination.type === "order") {
+        const data = await apiRequest(`/api/orders/${encodeURIComponent(destination.id)}`);
+        if (!data.order || String(data.order._id) !== destination.id) {
+          throw new Error("This order is no longer available.");
+        }
+        setSelectedSearchResult({ type: "order", item: data.order });
+        setActivePage("Marketplace");
+        return;
+      }
+      if (destination.type === "group" || destination.type === "community") {
+        const data = await apiRequest(`/api/groups/${encodeURIComponent(destination.id)}`);
+        if (!data.group || String(data.group._id) !== destination.id) {
+          throw new Error("This community is no longer available.");
+        }
+        setSelectedSearchResult({ type: "groups", item: data.group });
+        setActivePage("Communities");
+      }
+    } catch (error) {
+      setNotificationNavigationError(
+        error.message || "We couldn't open this notification destination.",
+      );
     }
+  }
+
+  async function openNotificationActor(notification) {
+    setNotificationsOpen(false);
+    setMobileMenuOpen(false);
+    const actorId = notification.actor?._id || notification.actor?.id;
+    if (!actorId) {
+      setNotificationNavigationError("This student's profile is no longer available.");
+      return;
+    }
+    await openUserProfile(actorId);
   }
 
   const institutionName =
@@ -2222,7 +2300,7 @@ function App() {
               </button>
 
               {notificationsOpen && (
-                <div className="absolute right-0 top-12 z-[60] w-[min(340px,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+                <div className="absolute right-0 top-12 z-[60] flex max-h-[calc(100dvh-14rem)] w-[min(340px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl lg:max-h-[calc(100dvh-4rem)]">
                   <div className="flex items-center justify-between border-b border-slate-100 p-4">
                     <div>
                       <h3 className="font-extrabold">Notifications</h3>
@@ -2241,7 +2319,7 @@ function App() {
                     </button>
                   </div>
 
-                  <div className="max-h-80 overflow-y-auto">
+                  <div className="max-h-[min(20rem,calc(100dvh-20rem))] overflow-y-auto">
                     {notificationsLoading ? (
                       <p className="p-6 text-center text-sm text-slate-500">Loading notifications...</p>
                     ) : notificationsError ? (
@@ -2260,40 +2338,65 @@ function App() {
                         You're all caught up!
                       </p>
                     ) : (
-                      notifications.map((notification) => (
-                        <div
-                          key={notification._id}
-                          className={`flex w-full gap-3 border-b border-slate-100 p-4 text-left transition hover:bg-slate-50 ${
-                            !notification.readAt ? "bg-blue-50/60" : ""
-                          }`}
-                        >
-                          <span
-                            className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${
-                              notification.readAt ? "bg-slate-200" : "bg-blue-600"
+                      notifications.map((notification) => {
+                        const destination = resolveNotificationDestination(notification);
+                        const content = (
+                          <>
+                            <span className="block text-sm font-bold text-slate-800">
+                              {notification.title}
+                            </span>
+                            <span className="mt-1 block text-xs leading-5 text-slate-500">
+                              {notification.message}
+                            </span>
+                            <span className="mt-2 block text-[11px] text-slate-400">
+                              {notification.createdAt
+                                ? new Date(notification.createdAt).toLocaleString()
+                                : ""}
+                            </span>
+                          </>
+                        );
+                        return (
+                          <div
+                            key={notification._id}
+                            className={`flex w-full gap-3 border-b border-slate-100 p-4 text-left transition hover:bg-slate-50 ${
+                              !notification.readAt ? "bg-blue-50/60" : ""
                             }`}
-                          />
-                          <span className="min-w-0 flex-1">
-                            <button type="button" onClick={() => openNotification(notification)} className="block w-full text-left">
-                              <span className="block text-sm font-bold text-slate-800">
-                                {notification.title}
-                              </span>
-                              <span className="mt-1 block text-xs leading-5 text-slate-500">
-                                {notification.message}
-                              </span>
-                              <span className="mt-2 block text-[11px] text-slate-400">
-                                {notification.createdAt
-                                  ? new Date(notification.createdAt).toLocaleString()
-                                  : ""}
-                              </span>
-                            </button>
-                            {notification.actor && (
-                              <button type="button" onClick={() => openUserProfile(notification.actor)} className="mt-2 text-xs font-semibold text-blue-700 hover:underline">
-                                View {notification.actor.name || "student"}'s profile
-                              </button>
-                            )}
-                          </span>
-                        </div>
-                      ))
+                          >
+                            <span
+                              className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${
+                                notification.readAt ? "bg-slate-200" : "bg-blue-600"
+                              }`}
+                            />
+                            <span className="min-w-0 flex-1">
+                              {destination ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openNotification(notification)}
+                                  className="block w-full text-left"
+                                >
+                                  {content}
+                                </button>
+                              ) : (
+                                <div aria-disabled="true" title="No destination is available for this notification">
+                                  {content}
+                                  <span className="mt-2 block text-[11px] text-slate-400">
+                                    Destination unavailable
+                                  </span>
+                                </div>
+                              )}
+                              {notification.actor && (
+                                <button
+                                  type="button"
+                                  onClick={() => openNotificationActor(notification)}
+                                  className="mt-2 text-xs font-semibold text-blue-700 hover:underline"
+                                >
+                                  View {notification.actor.name || "student"}'s profile
+                                </button>
+                              )}
+                            </span>
+                          </div>
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -2481,6 +2584,32 @@ function App() {
           <div className="mb-6 md:hidden">
             <GlobalSearch onSelect={selectSearchResult} onProfile={openUserProfile} />
           </div>
+          {notificationNavigationError && (
+            <div role="alert" className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <span>{notificationNavigationError}</span>
+              <button
+                type="button"
+                onClick={() => setNotificationNavigationError("")}
+                aria-label="Dismiss notification destination message"
+                className="shrink-0 rounded-lg px-2 py-1 font-semibold hover:bg-amber-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+          {profileNavigationError && (
+            <div role="alert" className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <span>{profileNavigationError}</span>
+              <button
+                type="button"
+                onClick={() => setProfileNavigationError("")}
+                aria-label="Dismiss profile navigation message"
+                className="shrink-0 rounded-lg px-2 py-1 font-semibold hover:bg-amber-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           <div className="mb-7">
             <p className="mb-1 text-sm font-medium text-slate-500">
               Welcome, {fullName}
@@ -2553,7 +2682,7 @@ function App() {
 
           {activePage === "Campus Match" && (
             <section className="space-y-6">
-              <div className="overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-blue-950 to-blue-800 p-6 text-white sm:p-8">
+              <div className="overflow-hidden rounded-3xl bg-slate-950 p-6 text-white sm:p-8">
                 <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
                   <div>
                     <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">
@@ -2988,7 +3117,7 @@ function App() {
           {activePage === "Profile" && (
             <section className="space-y-5">
               <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white">
-                <div className="h-28 bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-700" />
+                <div className="h-28 bg-primary" />
                 <div className="px-5 pb-6 sm:px-7">
                   <div className="-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
                     <div className="flex items-end gap-4">
@@ -3169,7 +3298,7 @@ function App() {
                   <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" />
                   Under Maintenance
                 </span>
-                <div className="mx-auto mt-7 flex h-20 w-20 items-center justify-center rounded-3xl bg-gradient-to-br from-blue-700 to-indigo-700 text-white shadow-lg shadow-blue-200">
+                <div className="mx-auto mt-7 flex h-20 w-20 items-center justify-center rounded-3xl bg-primary text-white shadow-sm">
                   <ShoppingBag size={38} strokeWidth={1.8} aria-hidden="true" />
                 </div>
                 <h3 className="mt-6 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
@@ -3241,7 +3370,7 @@ function App() {
           {activePage === "Marketplace" && !MARKETPLACE_COMING_SOON && (
             <section className="space-y-6">
               {/* Marketplace banner */}
-              <div className="overflow-hidden rounded-3xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-800 p-6 text-white sm:p-8">
+              <div className="overflow-hidden rounded-3xl bg-primary p-6 text-white sm:p-8">
                 <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
                   <div>
                     <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1.5 text-xs font-bold">
@@ -4000,13 +4129,20 @@ function App() {
             activePage !== "Profile" &&
             activePage !== "Settings" &&
             activePage !== "Marketplace" && (
-              <div className="mb-5 rounded-2xl border border-blue-100 bg-blue-50 p-5">
-                <h3 className="font-bold text-blue-900">Coming Soon</h3>
-
-                <p className="mt-2 text-sm leading-6 text-blue-800">
-                  {activePage} is not available yet. We’ll let you know when this section is ready.
+              <section
+                aria-labelledby="unavailable-section-title"
+                className="mb-5 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8"
+              >
+                <p className="text-xs font-bold uppercase tracking-wide text-primary">
+                  {activePage}
                 </p>
-              </div>
+                <h3 id="unavailable-section-title" className="mt-2 text-lg font-bold text-slate-900">
+                  This section isn't available yet
+                </h3>
+                <p className="mt-2 max-w-xl text-sm leading-6 text-slate-600">
+                  Campus Connect has not enabled this section. Existing account and campus features remain available from the navigation.
+                </p>
+              </section>
             )}
           {activePage === "Home Feed" && (
             <>
@@ -4298,7 +4434,7 @@ function App() {
             </button>
           </section>
 
-          <section className="rounded-2xl bg-gradient-to-br from-blue-700 to-blue-900 p-5 text-white">
+          <section className="rounded-2xl bg-slate-950 p-5 text-white">
             <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-white/15">
               <Compass size={23} />
             </div>
@@ -4487,6 +4623,60 @@ function App() {
           </form>
         </div>
       )}
+      {selectedNotification && (
+        <div
+          className="fixed inset-0 z-[85] flex items-end justify-center bg-slate-950/50 sm:items-center sm:p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSelectedNotification(null);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="notification-detail-title"
+            className="max-h-[90dvh] w-full overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl sm:max-w-xl sm:rounded-2xl sm:p-7"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wide text-primary">
+                  {selectedNotification.category || "Campus Connect"}
+                </p>
+                <h2 id="notification-detail-title" className="mt-1 text-xl font-extrabold text-slate-900">
+                  {selectedNotification.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedNotification(null)}
+                aria-label="Close notification details"
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <p className="mt-5 whitespace-pre-wrap text-sm leading-7 text-slate-700">
+              {selectedNotification.message}
+            </p>
+            {selectedNotification.createdAt && (
+              <p className="mt-4 text-xs text-slate-500">
+                {new Date(selectedNotification.createdAt).toLocaleString()}
+              </p>
+            )}
+            {["Campus News", "Marketplace", "Study Centre"].includes(selectedNotification.category) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePage(selectedNotification.category);
+                  setSelectedNotification(null);
+                }}
+                className="mt-6 min-h-11 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800"
+              >
+                Open {selectedNotification.category}
+              </button>
+            )}
+          </section>
+        </div>
+      )}
       {selectedSearchResult && (
         <div className="fixed inset-0 z-[85] flex items-end justify-center bg-slate-950/50 sm:items-center sm:p-4" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setSelectedSearchResult(null);
@@ -4502,7 +4692,9 @@ function App() {
                         {selectedSearchResult.item.name}
                       </button>
                     ) : selectedSearchResult.item.name}</>
-                  ) : selectedSearchResult.item.name || selectedSearchResult.item.title || "Search result"}
+                  ) : selectedSearchResult.type === "order"
+                    ? "Marketplace order"
+                    : selectedSearchResult.item.name || selectedSearchResult.item.title || "Search result"}
                 </h2>
               </div>
               <button type="button" onClick={() => setSelectedSearchResult(null)} aria-label="Close search result" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20} /></button>
@@ -4595,11 +4787,38 @@ function App() {
                 {selectedSearchResult.type === "groups" && <p className="mt-3 text-sm text-slate-500">{selectedSearchResult.item.memberCount ?? selectedSearchResult.item.members?.length ?? 0} members</p>}
               </div>
             )}
+            {selectedSearchResult.type === "order" && (
+              <div className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
+                <p>
+                  <span className="font-semibold">Item: </span>
+                  {selectedSearchResult.item.listing?.title || "Listing unavailable"}
+                </p>
+                <p>
+                  <span className="font-semibold">Status: </span>
+                  {selectedSearchResult.item.status || "Status unavailable"}
+                </p>
+                <p>
+                  <span className="font-semibold">Amount: </span>
+                  ₦{Number(selectedSearchResult.item.totalAmount || 0).toLocaleString()}
+                </p>
+                <p>
+                  <span className="font-semibold">Placed: </span>
+                  {selectedSearchResult.item.createdAt
+                    ? new Date(selectedSearchResult.item.createdAt).toLocaleString()
+                    : "Date unavailable"}
+                </p>
+              </div>
+            )}
             <div className="mt-6 flex justify-end gap-3">
               <button type="button" onClick={() => setSelectedSearchResult(null)} className="rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold">Close</button>
               {selectedSearchResult.type !== "posts" && selectedSearchResult.type !== "students" && (
                 <button type="button" onClick={() => {
-                  const destinations = { marketplace: "Marketplace", news: "Campus News", groups: "Communities" };
+                  const destinations = {
+                    marketplace: "Marketplace",
+                    news: "Campus News",
+                    groups: "Communities",
+                    order: "Marketplace",
+                  };
                   setActivePage(destinations[selectedSearchResult.type]);
                   setSelectedSearchResult(null);
                 }} className="rounded-xl bg-blue-700 px-4 py-3 text-sm font-bold text-white">Open section</button>

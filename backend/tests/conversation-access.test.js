@@ -13,6 +13,7 @@ import { isConversationParticipant } from "../src/services/conversationAccess.js
 import {
   canSendInConversation,
   isVerifiedMessagingAccount,
+  loadAuthorizedConversation,
 } from "../src/services/directMessageService.js";
 
 test("private conversation access is limited to listed participants", () => {
@@ -101,6 +102,30 @@ test("starting a conversation reuses an existing participant pair", async (conte
   assert.equal(createConversation.mock.callCount(), 0);
 });
 
+test("students cannot start a conversation with themselves", async () => {
+  const userId = new mongoose.Types.ObjectId();
+  const res = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+
+  await startConversation({
+    user: { _id: userId },
+    body: { receiverId: userId.toString() },
+    app: { get: () => null },
+  }, res);
+
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.body.message, "You cannot message yourself");
+});
+
 test("pending message requests allow one introductory message only from the initiator", () => {
   const conversation = {
     status: "PENDING",
@@ -138,4 +163,39 @@ test("direct messaging requires a verified, unrestricted student account", () =>
     role: "admin",
     isVerifiedStudent: true,
   }), false);
+});
+
+test("unverified recipients can read requests but cannot send messages", async (context) => {
+  const conversationId = new mongoose.Types.ObjectId();
+  const readerId = new mongoose.Types.ObjectId();
+  const otherId = new mongoose.Types.ObjectId();
+  const conversation = {
+    _id: conversationId,
+    participants: [readerId, otherId],
+    status: "PENDING",
+    initiatedBy: otherId,
+  };
+  const users = new Map([
+    [readerId.toString(), { role: "student", isVerifiedStudent: false }],
+    [otherId.toString(), { role: "student", isVerifiedStudent: true }],
+  ]);
+  context.mock.method(Conversation, "findById", async () => conversation);
+  context.mock.method(User, "findById", (id) => ({
+    select: async () => users.get(id.toString()),
+  }));
+  context.mock.method(VibeCheckInteraction, "exists", async () => false);
+
+  const authorized = await loadAuthorizedConversation(
+    conversationId.toString(),
+    readerId,
+  );
+  assert.equal(authorized.conversation, conversation);
+  await assert.rejects(
+    loadAuthorizedConversation(
+      conversationId.toString(),
+      readerId,
+      { requireVerifiedSender: true },
+    ),
+    (error) => error.status === 403,
+  );
 });

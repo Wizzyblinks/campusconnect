@@ -1,7 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MessageCircle, Search, Send, ShieldAlert, Check, X, Image as ImageIcon } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  Image as ImageIcon,
+  LoaderCircle,
+  MessageCircle,
+  Search,
+  Send,
+  ShieldAlert,
+  X,
+} from "lucide-react";
 import { apiRequest, getFriendlyErrorMessage } from "./services/api.js";
-import { mergeChronologicalMessages, messageId } from "./services/messageUtils.js";
+import {
+  filterConversations,
+  mergeChronologicalMessages,
+  messageId,
+} from "./services/messageUtils.js";
 
 const otherParticipant = (conversation, userId) =>
   conversation.participants?.find(
@@ -48,6 +62,7 @@ export default function Messages({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [conversationError, setConversationError] = useState("");
   const [messageError, setMessageError] = useState("");
+  const [connectionNotice, setConnectionNotice] = useState("");
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState([]);
@@ -106,6 +121,7 @@ export default function Messages({
 
     const onConnect = () => {
       setSocketConnected(true);
+      setConnectionNotice("");
       if (!activeId) return;
       socket.emit("dm:join", { conversationId: activeId }, (acknowledgement) => {
         if (acknowledgement?.error) {
@@ -121,10 +137,17 @@ export default function Messages({
         ))
         .catch((error) => setMessageError(error.message || "We couldn't refresh your messages."));
     };
-    const onDisconnect = () => setSocketConnected(false);
+    const onDisconnect = () => {
+      setSocketConnected(false);
+      setConnectionNotice(
+        "Live messaging disconnected. Messages can still be sent and saved.",
+      );
+    };
     const onConnectError = () => {
       setSocketConnected(false);
-      setMessageError("Live messaging is reconnecting. Your messages remain saved and you can continue sending.");
+      setConnectionNotice(
+        "Live messaging is reconnecting. Messages can still be sent and saved.",
+      );
     };
 
     const onMessage = ({ conversationId, message }) => {
@@ -202,9 +225,28 @@ export default function Messages({
   const isOutgoingPending =
     activeConversation?.status === "PENDING" &&
     String(activeConversation.initiatedBy) === String(user._id);
+  const messagingRestriction = user.isRestricted
+    ? "Messaging is unavailable for this account."
+    : user.role !== "student"
+      ? "Messaging is available to student accounts."
+      : user.isVerifiedStudent !== true
+        ? "Paid student verification is required to start or send messages."
+        : "";
+  const canInitiateConversation = !messagingRestriction;
   const canSendMessage =
-    isAccepted ||
-    (isOutgoingPending && !loadingMessages && messages.length === 0);
+    canInitiateConversation &&
+    (isAccepted ||
+      (isOutgoingPending && !loadingMessages && messages.length === 0));
+  const visibleConversations = useMemo(
+    () => filterConversations(conversations, user._id, search),
+    [conversations, search, user._id],
+  );
+  const pendingConversations = visibleConversations.filter(
+    (conversation) => conversation.status === "PENDING",
+  );
+  const otherConversations = visibleConversations.filter(
+    (conversation) => conversation.status !== "PENDING",
+  );
 
   useEffect(() => {
     if (!activeId) {
@@ -246,7 +288,12 @@ export default function Messages({
   }, [activeId, refreshConversations]);
 
   useEffect(() => {
-    messageEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const prefersReducedMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    messageEndRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+    });
   }, [messages]);
 
   useEffect(() => {
@@ -296,6 +343,14 @@ export default function Messages({
       setMessageError("This student account is unavailable.");
       return;
     }
+    if (String(recipientId) === String(user._id)) {
+      setMessageError("You cannot message yourself.");
+      return;
+    }
+    if (!canInitiateConversation) {
+      setMessageError(messagingRestriction);
+      return;
+    }
     setMessageError("");
     setNotice("");
     try {
@@ -323,7 +378,7 @@ export default function Messages({
     } catch (error) {
       setMessageError(error.message || "Could not start the conversation.");
     }
-  }, [refreshConversations]);
+  }, [canInitiateConversation, messagingRestriction, refreshConversations, user._id]);
 
   useEffect(() => {
     if (!initialRecipientId) {
@@ -458,8 +513,66 @@ export default function Messages({
     onUnreadCount?.(unreadTotal);
   }, [onUnreadCount, unreadTotal]);
 
+  const renderConversation = (conversation) => {
+    const participant = otherParticipant(conversation, user._id);
+    const personId = String(participant?._id || participant || "");
+    return (
+      <div
+        key={conversation._id}
+        className={`flex w-full items-center gap-3 border-b border-slate-100 p-4 text-left transition hover:bg-slate-50 ${
+          activeId === String(conversation._id) ? "bg-blue-50" : ""
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => onProfile?.(participant)}
+          aria-label={`Open ${participant?.name || "student"}'s profile`}
+          className="shrink-0 rounded-full"
+        >
+          <Avatar
+            name={participant?.name}
+            image={participant?.profile?.avatar}
+            online={onlineUsers.has(personId)}
+          />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => onProfile?.(participant)}
+              className="min-w-0 truncate text-left text-sm font-bold hover:text-blue-700 hover:underline"
+            >
+              {participant?.name || "Student"}
+            </button>
+            <span className="shrink-0 text-[10px] text-slate-400">
+              {formatTime(conversation.lastMessageAt)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => openConversation(String(conversation._id))}
+            className="mt-1 block w-full truncate text-left text-xs text-slate-500 hover:text-blue-700"
+          >
+            {conversation.status === "PENDING"
+              ? incomingPending(conversation)
+                ? "Incoming conversation request"
+                : "Request sent"
+              : conversation.status === "REPORTED"
+                ? "Reported conversation"
+                : conversation.lastMessage?.message || "No messages yet"}
+          </button>
+        </div>
+        {conversation.unreadCount > 0 && (
+          <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-blue-700 px-1 text-[10px] font-bold text-white">
+            {conversation.unreadCount}
+          </span>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <section className="min-w-0 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+    <section className="flex h-[min(760px,calc(100dvh-13rem))] min-h-[480px] min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-col border-b border-slate-200 p-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div>
           <h3 className="text-xl font-extrabold">Messages</h3>
@@ -486,21 +599,36 @@ export default function Messages({
           )}
         </div>
       )}
+      {connectionNotice && (
+        <div className="px-4 pt-3 sm:px-6">
+          <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+            {connectionNotice}
+          </div>
+        </div>
+      )}
+      {messagingRestriction && (
+        <div className="px-4 pt-3 sm:px-6">
+          <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            {messagingRestriction}
+          </div>
+        </div>
+      )}
 
-      <div className="grid min-h-[620px] min-w-0 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(280px,0.38fr)_minmax(0,1fr)]">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(280px,0.38fr)_minmax(0,1fr)]">
         <aside
-          className={`border-b border-slate-200 lg:border-b-0 lg:border-r ${
-            mobileShowConversation ? "hidden lg:block" : ""
+          className={`flex min-h-0 flex-col border-b border-slate-200 lg:border-b-0 lg:border-r ${
+            mobileShowConversation ? "hidden lg:flex" : ""
           }`}
         >
           <div className="border-b border-slate-100 p-4">
-            <label className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2.5">
+            <label className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2.5 focus-within:ring-2 focus-within:ring-blue-100">
               <Search size={17} className="text-slate-400" />
               <input
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Find a student"
-                className="w-full min-w-0 text-sm outline-none"
+                placeholder="Search conversations or students"
+                aria-label="Search conversations or students"
+                className="w-full min-w-0 bg-transparent text-sm outline-none"
               />
             </label>
             {searchLoading && <p className="mt-3 text-xs text-slate-500">Searching...</p>}
@@ -524,24 +652,36 @@ export default function Messages({
                       </button>
                       <button
                         type="button"
+                        disabled={!candidate.conversationId && !canInitiateConversation}
                         onClick={() =>
                           candidate.conversationId
                             ? openConversation(candidate.conversationId)
                             : startConversation(candidate)
                         }
-                        className="block text-left text-xs text-slate-500 hover:text-blue-700"
+                        className="block text-left text-xs text-slate-500 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-70"
                       >
                         {candidate.conversationStatus
                           ? `${candidate.conversationStatus.toLowerCase()} conversation`
-                          : "Start conversation"}
+                          : canInitiateConversation
+                            ? "Start conversation"
+                            : "Verification required"}
                       </button>
                     </div>
                   </div>
                 ))}
               </div>
             )}
+            {search.trim().length >= 2 &&
+              !searchLoading &&
+              !searchError &&
+              !loadingConversations &&
+              !conversationError &&
+              visibleConversations.length === 0 &&
+              searchResults.length === 0 && (
+                <p className="mt-3 text-xs text-slate-500">No matching students found.</p>
+              )}
           </div>
-          <div className="max-h-[480px] overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {loadingConversations && (
               <p className="p-6 text-center text-sm text-slate-500">Loading conversations...</p>
             )}
@@ -554,54 +694,43 @@ export default function Messages({
                 </p>
               </div>
             )}
-            {conversations.map((conversation) => {
-              const participant = otherParticipant(conversation, user._id);
-              const personId = String(participant?._id || participant || "");
-              return (
-                <div
-                  key={conversation._id}
-                  className={`flex w-full items-center gap-3 border-b border-slate-100 p-4 text-left transition hover:bg-slate-50 ${
-                    activeId === conversation._id ? "bg-blue-50" : ""
-                  }`}
-                >
-                  <button type="button" onClick={() => onProfile?.(participant)} aria-label={`Open ${participant?.name || "student"}'s profile`} className="shrink-0 rounded-full">
-                    <Avatar
-                      name={participant?.name}
-                      image={participant?.profile?.avatar}
-                      online={onlineUsers.has(personId)}
-                    />
-                  </button>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <button type="button" onClick={() => onProfile?.(participant)} className="min-w-0 truncate text-left text-sm font-bold hover:text-blue-700 hover:underline">
-                        {participant?.name || "Student"}
-                      </button>
-                      <span className="shrink-0 text-[10px] text-slate-400">
-                        {formatTime(conversation.lastMessageAt)}
-                      </span>
-                    </div>
-                    <button type="button" onClick={() => openConversation(conversation._id)} className="mt-1 block w-full truncate text-left text-xs text-slate-500 hover:text-blue-700">
-                      {conversation.status === "PENDING"
-                        ? incomingPending(conversation)
-                          ? "Incoming conversation request"
-                          : "Request sent"
-                        : conversation.status === "REPORTED"
-                          ? "Reported conversation"
-                          : conversation.lastMessage?.message || "No messages yet"}
-                    </button>
-                  </div>
-                  {conversation.unreadCount > 0 && (
-                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-blue-700 px-1 text-[10px] font-bold text-white">
-                      {conversation.unreadCount}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+            {conversationError && !loadingConversations && (
+              <button
+                type="button"
+                onClick={refreshConversations}
+                className="mx-4 my-3 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Retry loading conversations
+              </button>
+            )}
+            {!loadingConversations &&
+              !conversationError &&
+              conversations.length > 0 &&
+              visibleConversations.length === 0 && (
+                <p className="p-6 text-center text-sm text-slate-500">
+                  No conversations match “{search.trim()}”.
+                </p>
+              )}
+            {pendingConversations.length > 0 && (
+              <div>
+                <h4 className="sticky top-0 z-10 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+                  Requests
+                </h4>
+                {pendingConversations.map((conversation) => renderConversation(conversation))}
+              </div>
+            )}
+            {otherConversations.length > 0 && (
+              <div>
+                <h4 className="sticky top-0 z-10 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+                  Conversations
+                </h4>
+                {otherConversations.map((conversation) => renderConversation(conversation))}
+              </div>
+            )}
           </div>
         </aside>
 
-        <div className={`${!mobileShowConversation ? "hidden lg:flex" : "flex"} min-h-[500px] flex-col`}>
+        <div className={`${!mobileShowConversation ? "hidden lg:flex" : "flex"} min-h-0 min-w-0 flex-col`}>
           {!activeConversation ? (
             <div className="m-auto p-8 text-center text-sm text-slate-500">
               Select a conversation or search for a student.
@@ -615,7 +744,7 @@ export default function Messages({
                   className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden"
                   aria-label="Back to conversations"
                 >
-                  <X size={18} />
+                  <ArrowLeft size={18} />
                 </button>
                 <button type="button" onClick={() => onProfile?.(activeOther)} aria-label={`Open ${activeOther?.name || "student"}'s profile`} className="shrink-0 rounded-full">
                   <Avatar
@@ -628,7 +757,7 @@ export default function Messages({
                   <button type="button" onClick={() => onProfile?.(activeOther)} className="max-w-full truncate text-left font-bold hover:text-blue-700 hover:underline">{activeOther?.name || "Student"}</button>
                   <p className="mt-0.5 text-xs text-slate-500">
                     {!socketConnected
-                      ? "Live connection reconnecting · messages are saved"
+                      ? "Live connection unavailable · messages still send over the API"
                       : activeConversation.status === "ACCEPTED"
                       ? onlineUsers.has(String(activeOther?._id))
                         ? "Online"
@@ -674,7 +803,7 @@ export default function Messages({
                 </p>
               )}
 
-              <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4 sm:p-6">
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4 sm:p-6" aria-live="polite">
                 {loadingMessages && (
                   <p className="text-center text-sm text-slate-500">Loading message history...</p>
                 )}
@@ -711,11 +840,12 @@ export default function Messages({
                   </div>
                 )}
                 <div className="flex items-end gap-2">
-                <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50" title="Attach image">
+                <label className="message-attachment-control flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50" title="Attach image">
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
+                    className="sr-only"
+                    aria-label="Attach an image"
                     disabled={!canSendMessage || sending}
                     onChange={(event) => {
                       const file = event.target.files?.[0] || null;
@@ -726,6 +856,7 @@ export default function Messages({
                   <ImageIcon size={18} />
                 </label>
                 <textarea
+                  aria-label="Write a message"
                   value={draft}
                   onChange={(event) => {
                     setDraft(event.target.value);
@@ -755,9 +886,11 @@ export default function Messages({
                   type="submit"
                   disabled={!canSendMessage || (!draft.trim() && !messageImage) || sending}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="Send message"
+                  aria-label={sending ? "Sending message" : "Send message"}
                 >
-                  <Send size={18} />
+                  {sending
+                    ? <LoaderCircle size={18} className="animate-spin" />
+                    : <Send size={18} />}
                 </button>
                 </div>
               </form>

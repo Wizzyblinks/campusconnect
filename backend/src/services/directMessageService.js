@@ -30,7 +30,7 @@ export const isVerifiedMessagingAccount = (user) =>
 export const loadAuthorizedConversation = async (
   conversationId,
   userId,
-  { requireAccepted = false } = {},
+  { requireAccepted = false, requireVerifiedSender = false } = {},
 ) => {
   if (!mongoose.isValidObjectId(conversationId)) {
     throw new MessagingError(400, "Invalid conversation ID");
@@ -69,7 +69,7 @@ export const loadAuthorizedConversation = async (
   if (sender.role !== "student" || receiver.role !== "student") {
     throw new MessagingError(403, "Messaging is limited to student accounts");
   }
-  if (!isVerifiedMessagingAccount(sender)) {
+  if (requireVerifiedSender && !isVerifiedMessagingAccount(sender)) {
     throw new MessagingError(403, "Paid verified user required.");
   }
   if (sender.isRestricted || receiver.isRestricted) {

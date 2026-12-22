@@ -50,7 +50,18 @@ const notificationSchema = new mongoose.Schema(
     },
     targetType: {
       type: String,
-      enum: ["post", "conversation", "user", "broadcast"],
+      enum: [
+        "post",
+        "conversation",
+        "user",
+        "broadcast",
+        "news",
+        "marketplace",
+        "listing",
+        "order",
+        "group",
+        "community",
+      ],
       required: true,
     },
     targetId: {
