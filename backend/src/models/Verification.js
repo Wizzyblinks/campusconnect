@@ -29,9 +29,23 @@ const verificationSchema = new mongoose.Schema(
       default: null,
     },
 
+    institutionName: {
+      type: String,
+      trim: true,
+      maxlength: 160,
+      default: "",
+    },
+
     campus: {
       type: mongoose.Schema.Types.ObjectId,
       default: null,
+    },
+
+    campusName: {
+      type: String,
+      trim: true,
+      maxlength: 160,
+      default: "",
     },
 
     registrationNumber: {

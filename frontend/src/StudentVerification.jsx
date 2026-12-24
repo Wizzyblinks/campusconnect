@@ -11,10 +11,18 @@ import {
   X,
 } from "lucide-react";
 import { apiRequest } from "./services/api.js";
+import {
+  OTHER_CAMPUS_LABEL,
+  OTHER_INSTITUTION_LABEL,
+  resolveCampusInput,
+  resolveInstitutionInput,
+} from "./services/institutionSelection.js";
 
 const emptyForm = {
   institution: "",
   campus: "",
+  institutionName: "",
+  campusName: "",
   submittedName: "",
   registrationNumber: "",
   programme: "",
@@ -66,10 +74,22 @@ export default function StudentVerification({ user, onSupport }) {
       setVerification(nextVerification);
       const institutionId = String(nextVerification?.institution?._id || nextVerification?.institution || user.institution?._id || user.institution || "");
       const campusId = String(nextVerification?.campus || user.campus?._id || user.campus || "");
+      const selectedInstitution = nextInstitutions.find((item) => item._id === institutionId);
+      const institutionName = nextVerification?.institutionName ||
+        nextVerification?.institution?.name ||
+        selectedInstitution?.name ||
+        user.institution?.name ||
+        "";
+      const campusName = nextVerification?.campusName ||
+        selectedInstitution?.campuses?.find((item) => item._id === campusId)?.name ||
+        user.campus?.name ||
+        "";
       setForm((current) => ({
         ...current,
         institution: institutionId,
         campus: campusId,
+        institutionName,
+        campusName,
         submittedName: nextVerification?.submittedName || user.name || "",
         registrationNumber: nextVerification?.registrationNumber || "",
         programme: nextVerification?.programme || "",
@@ -92,10 +112,26 @@ export default function StudentVerification({ user, onSupport }) {
 
   function updateField(event) {
     const { name, value } = event.target;
+    if (name === "institutionName") {
+      const resolved = resolveInstitutionInput(institutions, value);
+      setForm((current) => ({
+        ...current,
+        ...resolved,
+        campus: "",
+        campusName: "",
+      }));
+      return;
+    }
+    if (name === "campusName") {
+      setForm((current) => ({
+        ...current,
+        ...resolveCampusInput(selectedInstitution, value),
+      }));
+      return;
+    }
     setForm((current) => ({
       ...current,
       [name]: value,
-      ...(name === "institution" ? { campus: "" } : {}),
     }));
   }
 
@@ -222,17 +258,47 @@ export default function StudentVerification({ user, onSupport }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block text-sm font-semibold">
                 University
-                <select name="institution" required value={form.institution} onChange={updateField} className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3">
-                  <option value="">Select university</option>
-                  {institutions.map((institution) => <option key={institution._id} value={institution._id}>{institution.name}</option>)}
-                </select>
+                <input
+                  name="institutionName"
+                  required
+                  maxLength={160}
+                  list="student-verification-institutions"
+                  value={form.institutionName}
+                  onChange={updateField}
+                  autoComplete="off"
+                  placeholder="Search or type your university"
+                  aria-describedby="student-verification-institution-help"
+                  className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-200 px-3"
+                />
+                <datalist id="student-verification-institutions">
+                  {institutions.map((institution) => <option key={institution._id} value={institution.name} />)}
+                  <option value={OTHER_INSTITUTION_LABEL} />
+                </datalist>
+                <span id="student-verification-institution-help" className="mt-1 block text-xs font-normal text-slate-500">
+                  Choose a listed university or type its name. Listed choices keep their directory record.
+                </span>
               </label>
               <label className="block text-sm font-semibold">
                 Campus
-                <select name="campus" required value={form.campus} onChange={updateField} disabled={!form.institution} className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 disabled:bg-slate-100">
-                  <option value="">Select campus</option>
-                  {campuses.map((campus) => <option key={campus._id} value={campus._id}>{campus.name}</option>)}
-                </select>
+                <input
+                  name="campusName"
+                  required
+                  maxLength={160}
+                  list="student-verification-campuses"
+                  value={form.campusName}
+                  onChange={updateField}
+                  autoComplete="off"
+                  placeholder="Search or type your campus"
+                  aria-describedby="student-verification-campus-help"
+                  className="mt-1.5 min-h-12 w-full rounded-xl border border-slate-200 px-3"
+                />
+                <datalist id="student-verification-campuses">
+                  {campuses.map((campus) => <option key={campus._id} value={campus.name} />)}
+                  <option value={OTHER_CAMPUS_LABEL} />
+                </datalist>
+                <span id="student-verification-campus-help" className="mt-1 block text-xs font-normal text-slate-500">
+                  Select a campus for the chosen university or type another campus name.
+                </span>
               </label>
               <label className="sm:col-span-2 block text-sm font-semibold">
                 Full name on card

@@ -4,16 +4,22 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/jpeg" href="/src/assets/cclogo.jpeg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#1d4ed8" />
+    <meta name="theme-color" content="#0b1220" />
     <title>Campus Connect</title>
+    <style>
+      html { background: #0b1220; color: #e2e8f0; }
+      html:not(.dark) { background: #f4f7fb; color: #142238; }
+    </style>
     <script>
+      let isDark = true;
       try {
-        if (localStorage.getItem("campus-connect-theme") === "dark") {
-          document.documentElement.classList.add("dark");
-        }
+        isDark = localStorage.getItem("campus-connect-theme") !== "light";
       } catch {
-        // Theme preference storage can be unavailable in private browsing.
+        isDark = true;
       }
+      document.documentElement.classList.toggle("dark", isDark);
+      document.querySelector('meta[name="theme-color"]')
+        .setAttribute("content", isDark ? "#0b1220" : "#f4f7fb");
     </script>
   </head>
   <body>

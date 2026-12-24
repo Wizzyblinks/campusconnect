@@ -1,4 +1,4 @@
-export const planRitmanCampusRename = (institution) => {
+export const planRitmanMainCampusRestore = (institution) => {
   if (institution?.name !== "Ritman University") {
     throw new Error("Ritman University was not found.");
   }
@@ -16,16 +16,18 @@ export const planRitmanCampusRename = (institution) => {
   if (mainCampuses.length && greenCampuses.length) {
     throw new Error("Both campus names exist; no campus was changed.");
   }
-  if (!mainCampuses.length && greenCampuses.length) {
+  if (mainCampuses.length) {
     return { changed: false, institutionId: institution._id };
   }
-  if (!mainCampuses.length) {
-    throw new Error("Ritman Main Campus was not found.");
+  if (!greenCampuses.length) {
+    throw new Error("Neither Ritman Main Campus nor Green Campus was found.");
   }
 
   return {
     changed: true,
     institutionId: institution._id,
-    campusId: mainCampuses[0]._id,
+    campusId: greenCampuses[0]._id,
+    previousName: "Green Campus",
+    campusName: "Main Campus",
   };
 };

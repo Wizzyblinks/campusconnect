@@ -19,6 +19,7 @@ import StudentSuggestions from "./StudentSuggestions.jsx";
 import StudyCentre from "./StudyCentre.jsx";
 import UserCard from "./UserCard.jsx";
 import StudentVerification from "./StudentVerification.jsx";
+import FeedToolbar from "./FeedToolbar.jsx";
 import { getThemePreference, persistThemePreference } from "./services/themePreference.js";
 import {
   normalizeDisplayName,
@@ -4208,31 +4209,15 @@ function App() {
             )}
           {activePage === "Home Feed" && (
             <>
-              <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <h3 className="text-lg font-extrabold">Campus Feed</h3>
-                <div className="flex items-center gap-2">
-                  <span className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600">
-                    For you
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFeedSeed(Math.random().toString(36).slice(2, 12));
-                      setPostsReload((current) => current + 1);
-                    }}
-                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                  >
-                    Refresh feed
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setPostNotice(""); setPostComposerOpen(true); }}
-                    className="inline-flex items-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800"
-                  >
-                    <Plus size={17} />
-                    Create Post
-                  </button>
-                </div>
+                <FeedToolbar
+                  onRefresh={() => {
+                    setFeedSeed(Math.random().toString(36).slice(2, 12));
+                    setPostsReload((current) => current + 1);
+                  }}
+                  onCreatePost={() => { setPostNotice(""); setPostComposerOpen(true); }}
+                />
               </div>
 
               {activeTrendTag && (

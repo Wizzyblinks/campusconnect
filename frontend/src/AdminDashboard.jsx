@@ -1145,10 +1145,10 @@ function AdminDashboard({ onProfile }) {
 
                 <div className="grid gap-3 sm:grid-cols-2">
                   {[
-                    ["University", verificationDetail.institution?.name || "Not set"],
+                    ["University", verificationDetail.institution?.name || verificationDetail.institutionName || "Not set"],
                     ["Campus", verificationDetail.institution?.campuses?.find(
                       (campus) => String(campus._id) === String(verificationDetail.campus),
-                    )?.name || "Campus-specific record"],
+                    )?.name || verificationDetail.campusName || "Campus-specific record"],
                     ["Programme", verificationDetail.programme || "Not set"],
                     ["Department", verificationDetail.department || "Not set"],
                     ["Faculty", verificationDetail.faculty || "Not set"],

@@ -402,6 +402,24 @@ textarea:focus-visible {
     var(--cc-page-bg);
 }
 
+.dark .cc-app-shell {
+  --cc-page-bg: #0b1220;
+  background:
+    radial-gradient(circle at 92% 8%, rgb(8 168 201 / 7%), transparent 24rem),
+    linear-gradient(135deg, rgb(20 87 184 / 5%), transparent 40%),
+    var(--cc-page-bg);
+}
+
+.dark .cc-topbar {
+  background: rgb(17 24 39 / 92%);
+}
+
+.dark .cc-sidebar {
+  background:
+    linear-gradient(180deg, rgb(17 24 39 / 98%), rgb(15 23 42 / 98%)),
+    var(--cc-page-bg);
+}
+
 .cc-sidebar nav button,
 .cc-main button,
 .cc-main input,

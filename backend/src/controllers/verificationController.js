@@ -5,14 +5,43 @@ import Institution from "../models/Institution.js";
 import { uploadBufferToCloudinary } from "../services/cloudinaryUpload.js";
 import cloudinary from "../config/cloudinary.js";
 import crypto from "node:crypto";
+import mongoose from "mongoose";
 import { decodeQrCode, decodeSupportedBarcode, inspectRitmanQrPayload } from "../services/qrVerificationService.js";
 import { validateVerificationImage } from "../services/documentFileValidation.js";
 import { safelyCreateNotification } from "../services/notificationService.js";
+import {
+  resolveVerificationPlace,
+  VerificationPlaceError,
+} from "../services/verificationPlace.js";
 
 const normalizeComparison = (value) => String(value || "")
   .trim()
   .toLocaleLowerCase()
   .replace(/[^a-z0-9]+/gi, "");
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export const verificationAdminScope = (user) => {
+  const scopes = [];
+  if (user.institution && user.campus) {
+    scopes.push({ institution: user.institution, campus: user.campus });
+  }
+  if (user.institution) {
+    scopes.push({
+      institution: user.institution,
+      campus: null,
+      institutionName: { $ne: "" },
+      campusName: { $ne: "" },
+    });
+  }
+  scopes.push({
+    institution: null,
+    campus: null,
+    institutionName: { $ne: "" },
+    campusName: { $ne: "" },
+  });
+  return { $or: scopes };
+};
 
 export const canResubmitVerification = (status) =>
   ["rejected", "clarification_required", "revoked"].includes(status);
@@ -47,6 +76,8 @@ export const submitVerification = async (req, res) => {
       documentType,
       institution,
       campus,
+      institutionName,
+      campusName,
       registrationNumber,
       submittedName,
       programme,
@@ -74,7 +105,8 @@ export const submitVerification = async (req, res) => {
       });
     }
 
-    if (!submittedName || !programme || !department || !faculty || !level || !registrationNumber) {
+    if (![submittedName, programme, department, faculty, level, registrationNumber]
+      .every((value) => String(value || "").trim())) {
       return res.status(400).json({
         message: "Name, registration number, programme, department, faculty and level are required.",
       });
@@ -89,16 +121,41 @@ export const submitVerification = async (req, res) => {
       return res.status(400).json({ message: "Invalid document type" });
     }
 
-    if (!institution || !campus) {
-      return res.status(400).json({ message: "Institution and campus are required" });
+    const institutionId = String(institution || "").trim();
+    const campusId = String(campus || "").trim();
+    const requestedInstitutionName = String(institutionName || "").trim();
+    if (requestedInstitutionName.length > 160 || String(campusName || "").trim().length > 160) {
+      return res.status(400).json({ message: "University and campus names must be 160 characters or fewer." });
     }
-
-    const institutionDoc = await Institution.findById(institution);
-    if (!institutionDoc || !institutionDoc.active) {
+    if (institutionId && !mongoose.isValidObjectId(institutionId)) {
+      return res.status(400).json({ message: "Select a listed university or enter its name." });
+    }
+    let institutionDoc = null;
+    if (institutionId) {
+      institutionDoc = await Institution.findById(institutionId);
+      if (!institutionDoc) {
+        return res.status(404).json({ message: "Institution not found" });
+      }
+    } else if (requestedInstitutionName) {
+      institutionDoc = await Institution.findOne({
+        name: { $regex: `^${escapeRegExp(requestedInstitutionName)}$`, $options: "i" },
+      });
+    }
+    if (institutionDoc && !institutionDoc.active) {
       return res.status(404).json({ message: "Institution not found" });
     }
-    if (!institutionDoc.campuses.some((item) => item._id.toString() === String(campus) && item.active !== false)) {
-      return res.status(400).json({ message: "Campus does not belong to this institution" });
+
+    let place;
+    try {
+      place = resolveVerificationPlace({
+        institution: institutionDoc,
+        campusId,
+        institutionName: requestedInstitutionName,
+        campusName,
+      });
+    } catch (error) {
+      if (!(error instanceof VerificationPlaceError)) throw error;
+      return res.status(error.statusCode).json({ message: error.message });
     }
 
     const duplicateSubmissionHash = crypto
@@ -117,8 +174,10 @@ export const submitVerification = async (req, res) => {
     if (registrationNumber) {
       const duplicateRegistration = await Verification.findOne({
         registrationNumber: String(registrationNumber).trim(),
-        institution,
-        campus,
+        institution: place.institution,
+        campus: place.campus,
+        ...(place.institution ? {} : { institutionName: place.institutionName }),
+        ...(place.campus ? {} : { campusName: place.campusName }),
         status: { $in: ["pending", "manual_review", "approved"] },
         user: { $ne: req.user._id },
       }).select("_id");
@@ -141,20 +200,20 @@ export const submitVerification = async (req, res) => {
     const aiResult = await verifyStudentDocument(req.file, documentType);
     const decodedQr = await decodeQrCode(req.file.buffer, req.file.mimetype);
     const decodedBarcode = await decodeSupportedBarcode(req.file.buffer, req.file.mimetype);
-    const qrResult = inspectRitmanQrPayload(decodedQr.data, institutionDoc.name);
+    const qrResult = inspectRitmanQrPayload(decodedQr.data, place.institutionName);
     const extracted = aiResult.extracted && typeof aiResult.extracted === "object"
       ? aiResult.extracted
       : {};
     const submitted = {
       name: String(submittedName).trim(),
       registrationNumber: String(registrationNumber).trim(),
-      institution: institutionDoc.name,
+      institution: place.institutionName,
       programme: String(programme).trim(),
       department: String(department).trim(),
       faculty: String(faculty).trim(),
       level: String(level).trim(),
     };
-    const comparison = compareVerificationFields({ submitted, extracted, institutionName: institutionDoc.name });
+    const comparison = compareVerificationFields({ submitted, extracted, institutionName: place.institutionName });
     const findings = [
       ...comparison.findings,
       ...(Array.isArray(aiResult.findings) ? aiResult.findings : []),
@@ -168,8 +227,7 @@ export const submitVerification = async (req, res) => {
       documentUrl: uploaded.url,
       documentPublicId: uploaded.publicId,
       documentFormat: uploaded.format,
-      institution,
-      campus,
+      ...place,
       submittedName: submitted.name,
       registrationNumber: submitted.registrationNumber,
       programme: submitted.programme,
@@ -300,10 +358,7 @@ export const getPendingVerifications = async (req, res) => {
     if (!allowedStatus.includes(status)) {
       return res.status(400).json({ message: "Invalid verification status filter" });
     }
-    const filter = {
-      institution: req.user.institution,
-      campus: req.user.campus,
-    };
+    const filter = verificationAdminScope(req.user);
     if (status !== "all") {
       filter.status = status === "pending" ? { $in: ["pending", "manual_review"] } : status;
     }
@@ -337,8 +392,7 @@ export const reviewVerification = async (req, res) => {
 
     const verification = await Verification.findOne({
       _id: req.params.id,
-      institution: req.user.institution,
-      campus: req.user.campus,
+      ...verificationAdminScope(req.user),
     }).select("+history +internalNotes");
 
     if (!verification) {
@@ -437,8 +491,7 @@ export const getVerificationDocument = async (req, res) => {
   try {
     const verification = await Verification.findOne({
       _id: req.params.id,
-      institution: req.user.institution,
-      campus: req.user.campus,
+      ...verificationAdminScope(req.user),
     }).select("+documentPublicId");
 
     if (!verification?.documentPublicId) {
@@ -469,11 +522,10 @@ export const getAdminVerificationDetail = async (req, res) => {
   try {
     const verification = await Verification.findOne({
       _id: req.params.id,
-      institution: req.user.institution,
-      campus: req.user.campus,
+      ...verificationAdminScope(req.user),
     })
       .populate("user", "name username email institution campus profile department profile.department profile.level isVerifiedStudent")
-      .populate("institution", "name shortName")
+      .populate("institution", "name shortName campuses")
       .populate("reviewedBy", "name username")
       .populate("history.reviewedBy", "name username")
       .populate("internalNotes.createdBy", "name username")

@@ -2,9 +2,9 @@ const THEME_STORAGE_KEY = "campus-connect-theme";
 
 export function getThemePreference(storage = globalThis.localStorage) {
   try {
-    return storage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+    return storage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
   } catch {
-    return "light";
+    return "dark";
   }
 }
 

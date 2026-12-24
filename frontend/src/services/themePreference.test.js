@@ -10,22 +10,22 @@ function createStorage(initial = {}) {
   };
 }
 
-test("theme preference defaults to light and restores the saved selection", () => {
+test("theme preference defaults to dark and restores an explicit saved selection", () => {
   const storage = createStorage();
-  assert.equal(getThemePreference(storage), "light");
-
-  assert.equal(persistThemePreference("dark", storage), true);
   assert.equal(getThemePreference(storage), "dark");
 
   assert.equal(persistThemePreference("light", storage), true);
   assert.equal(getThemePreference(storage), "light");
+
+  assert.equal(persistThemePreference("dark", storage), true);
+  assert.equal(getThemePreference(storage), "dark");
 });
 
 test("theme preference rejects unknown values and handles unavailable storage", () => {
   assert.throws(() => persistThemePreference("system"), TypeError);
   assert.equal(getThemePreference({
     getItem() { throw new Error("storage unavailable"); },
-  }), "light");
+  }), "dark");
   assert.equal(persistThemePreference("dark", {
     setItem() { throw new Error("storage unavailable"); },
   }), false);

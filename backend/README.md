@@ -1,18 +1,30 @@
 # Backend maintenance
 
-## Rename Ritman University's campus
+## Restore Ritman University's Main Campus name
 
-After setting the backend database connection in the runtime environment, run:
+The institution directory is stored in MongoDB; there are no institution seed
+or bootstrap files in this backend. The old Ritman rename utility changed the
+existing `Green Campus` name. The replacement utility targets only the existing
+Ritman institution and campus IDs, and refuses to proceed if the directory has
+duplicate or conflicting campus names.
+
+Run a read-only dry run first:
 
 ```sh
-npm run db:rename-ritman-campus
+npm run db:restore-ritman-main-campus
 ```
 
-This idempotently renames the existing `Ritman University` campus record from
-`Main Campus` to `Green Campus`. It updates the embedded campus in place, keeping
-its existing ID and all student references. The script does not reset or seed
-the database and stops without changing data if it finds an ambiguous campus
-state.
+The dry run reports the institution ID, campus ID, and the proposed change from
+`Green Campus` to `Main Campus`; it does not write data. Only after reviewing
+that report, the target database, and a current backup, apply the in-place name
+change with:
+
+```sh
+npm run db:restore-ritman-main-campus -- --apply
+```
+
+The update preserves both IDs and all verification relationships. It does not
+create or delete campuses, reset data, or reseed the directory.
 
 ## Study Centre
 
