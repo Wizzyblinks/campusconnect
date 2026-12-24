@@ -45,8 +45,27 @@ const userSchema = new mongoose.Schema(
 
     password: {
       type: String,
-      required: true,
+      required: function () {
+        return !this.googleId;
+      },
       minlength: 6,
+    },
+
+    googleId: {
+      type: String,
+      trim: true,
+      default: null,
+      unique: true,
+      sparse: true,
+      select: false,
+    },
+
+    authProviders: {
+      type: [{
+        type: String,
+        enum: ["password", "google"],
+      }],
+      default: [],
     },
 
     institution: {
@@ -119,6 +138,29 @@ const userSchema = new mongoose.Schema(
         type: Boolean,
         default: false,
       },
+      gender: {
+        type: String,
+        enum: ["Male", "Female", ""],
+        default: "",
+        select: false,
+      },
+      interestedIn: {
+        type: String,
+        enum: ["Male", "Female", "Both", ""],
+        default: "",
+        select: false,
+      },
+      relationshipPreference: {
+        type: String,
+        enum: ["Friendship", "Dating", "Study partner", ""],
+        default: "",
+        select: false,
+      },
+      hobbies: {
+        type: [{ type: String, trim: true, maxlength: 32 }],
+        default: [],
+        select: false,
+      },
       optedInAt: {
         type: Date,
         default: null,
@@ -128,6 +170,7 @@ const userSchema = new mongoose.Schema(
         default: [],
       },
     },
+
 
     emailVerified: {
       type: Boolean,

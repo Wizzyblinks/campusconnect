@@ -386,7 +386,7 @@ export const removeMember = async (req, res) => {
       (member) => member.user.toString() === req.user._id.toString(),
     );
 
-    if (!requester || !["OWNER", "ADMIN"].includes(requester.role)) {
+    if (!requester || !["OWNER", "ADMIN", "MODERATOR"].includes(requester.role)) {
       return res.status(403).json({
         message: "Only owners and admins can remove members",
       });

@@ -14,6 +14,7 @@ export const createNotification = async ({
   recipient,
   actor,
   type,
+  category,
   title,
   message,
   targetType,
@@ -25,10 +26,11 @@ export const createNotification = async ({
     notification = await Notification.findOneAndUpdate(
       { recipient, sourceId, type },
       {
-        $setOnInsert: {
+        $set: {
           recipient,
           actor,
           type,
+          category,
           title,
           message,
           targetType,

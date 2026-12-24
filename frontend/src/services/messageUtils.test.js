@@ -14,14 +14,14 @@ test("deduplicates message events and keeps history chronological", () => {
   assert.equal(result[1].message, "same persisted message");
 });
 
-test("conversation search matches the other student and recent message", () => {
+test("conversation search matches the other student without searching encrypted previews", () => {
   const conversations = [
     {
       participants: [
         { _id: "current-user", name: "Current User" },
         { _id: "student-one", name: "Ada Lovelace", username: "ada" },
       ],
-      lastMessage: { message: "See you at the library" },
+      lastMessage: { encrypted: true, message: "" },
     },
     {
       participants: [
@@ -32,13 +32,7 @@ test("conversation search matches the other student and recent message", () => {
     },
   ];
 
-  assert.deepEqual(
-    filterConversations(conversations, "current-user", "  ADA "),
-    [conversations[0]],
-  );
-  assert.deepEqual(
-    filterConversations(conversations, "current-user", "library"),
-    [conversations[0]],
-  );
+  assert.deepEqual(filterConversations(conversations, "current-user", "  ADA "), [conversations[0]]);
+  assert.equal(filterConversations(conversations, "current-user", "library").length, 0);
   assert.equal(filterConversations(conversations, "current-user", "").length, 2);
 });

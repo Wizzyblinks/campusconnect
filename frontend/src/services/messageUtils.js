@@ -13,7 +13,6 @@ export function filterConversations(conversations, userId, search) {
     const searchableText = [
       other?.name,
       other?.username,
-      conversation.lastMessage?.message,
     ].filter(Boolean).join(" ").toLocaleLowerCase();
     return searchableText.includes(query);
   });

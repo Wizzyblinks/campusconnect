@@ -48,7 +48,7 @@ const directMessageSocketService = (io, socket) => {
 
   socket.on("dm:send", async (payload = {}, acknowledge) => {
     try {
-      const { conversationId, message, clientMessageId } = payload;
+      const { conversationId, encryptedPayload, clientMessageId } = payload;
       const { conversation, receiverId } = await loadAuthorizedConversation(
         conversationId,
         userId,
@@ -60,8 +60,8 @@ const directMessageSocketService = (io, socket) => {
         conversation,
         senderId: userId,
         receiverId,
-        content: message,
         clientMessageId,
+        encryptedPayload,
       });
       await safelyCreateNotification({
         io,

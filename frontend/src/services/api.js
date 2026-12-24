@@ -24,6 +24,7 @@ const publicEndpoints = new Set([
   "/api/auth/resend-password-reset-otp",
   "/api/auth/reset-password",
   "/api/auth/login",
+  "/api/auth/google",
   "/api/auth/terms-version",
 ]);
 

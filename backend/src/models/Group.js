@@ -10,7 +10,7 @@ const groupMemberSchema = new mongoose.Schema(
 
     role: {
       type: String,
-      enum: ["OWNER", "ADMIN", "MEMBER"],
+      enum: ["OWNER", "ADMIN", "MODERATOR", "MEMBER"],
       default: "MEMBER",
     },
 

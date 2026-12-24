@@ -6,6 +6,7 @@ import {
   Newspaper,
   ShoppingBag,
   ShieldAlert,
+  ShieldCheck,
   Store,
   Users,
 } from "lucide-react";
@@ -17,9 +18,10 @@ import AdminBroadcasts from "./AdminBroadcasts.jsx";
 const sections = [
   { id: "Overview", icon: Activity },
   { id: "Users", icon: Users },
+  { id: "Student verification", icon: ShieldCheck },
   { id: "Seller applications", icon: Store },
-  { id: "Campus Services", icon: Store },
-  { id: "Campus News", icon: Newspaper },
+  { id: "Campus Services", label: "Services", icon: Store },
+  { id: "Campus News", label: "Update", icon: Newspaper },
   { id: "Broadcast notifications", icon: BellRing },
   { id: "Content moderation", icon: ShieldAlert },
   { id: "Reports", icon: ShieldAlert },
@@ -85,6 +87,14 @@ function AdminDashboard({ onProfile }) {
   const [sellerApplicationsPagination, setSellerApplicationsPagination] = useState(null);
   const [sellerApplicationsLoading, setSellerApplicationsLoading] = useState(false);
   const [sellerApplicationSavingId, setSellerApplicationSavingId] = useState("");
+  const [verifications, setVerifications] = useState([]);
+  const [verificationStatusFilter, setVerificationStatusFilter] = useState("pending");
+  const [verificationDetail, setVerificationDetail] = useState(null);
+  const [verificationDocumentUrl, setVerificationDocumentUrl] = useState("");
+  const [verificationReviewStatus, setVerificationReviewStatus] = useState("approved");
+  const [verificationReason, setVerificationReason] = useState("");
+  const [verificationInternalNote, setVerificationInternalNote] = useState("");
+  const [verificationSaving, setVerificationSaving] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -204,6 +214,68 @@ function AdminDashboard({ onProfile }) {
     }
   }, [sellerApplicationsPage, sellerApplicationsStatus, sellerApplicationsQuery]);
 
+  const loadVerifications = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await apiRequest(`/api/verification/admin/pending?status=${encodeURIComponent(verificationStatusFilter)}`);
+      setVerifications(Array.isArray(data.verifications) ? data.verifications : []);
+    } catch (requestError) {
+      setError(requestError.message || "Could not load student verification applications.");
+    } finally {
+      setLoading(false);
+    }
+  }, [verificationStatusFilter]);
+
+  const openVerificationDetail = async (application) => {
+    setError("");
+    setNotice("");
+    setVerificationDetail(null);
+    setVerificationDocumentUrl("");
+    setVerificationReason("");
+    setVerificationInternalNote("");
+    setVerificationReviewStatus(application.status === "clarification_required" ? "clarification_required" : "approved");
+    try {
+      const [detailData, documentData] = await Promise.all([
+        apiRequest(`/api/verification/admin/${application._id}`),
+        apiRequest(`/api/verification/admin/${application._id}/document`),
+      ]);
+      setVerificationDetail(detailData.verification);
+      setVerificationDocumentUrl(documentData.url || "");
+    } catch (requestError) {
+      setError(requestError.message || "Could not securely open this verification application.");
+    }
+  };
+
+  const reviewVerification = async (event) => {
+    event.preventDefault();
+    if (!verificationDetail?._id) return;
+    if (["rejected", "clarification_required", "revoked"].includes(verificationReviewStatus) && !verificationReason.trim()) {
+      setError("Provide a reason or clarification request.");
+      return;
+    }
+    setVerificationSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiRequest(`/api/verification/admin/${verificationDetail._id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status: verificationReviewStatus,
+          rejectionReason: verificationReason,
+          internalNote: verificationInternalNote,
+        }),
+      });
+      setVerificationDetail(data.verification);
+      setNotice(data.message || "Verification decision recorded.");
+      await loadVerifications();
+    } catch (requestError) {
+      setError(requestError.message || "Could not record the verification decision.");
+    } finally {
+      setVerificationSaving(false);
+    }
+  };
+
   const loadUsers = useCallback(async () => {
     setUsersLoading(true);
     setError("");
@@ -292,7 +364,8 @@ function AdminDashboard({ onProfile }) {
     if (section === "Payments") loadPayments();
     if (section === "Seller payouts") loadPayouts();
     if (section === "Seller applications") loadSellerApplications();
-  }, [authorized, section, loadNews, loadReports, loadUsers, loadDisputes, loadPayments, loadPayouts, loadSellerApplications, loadModeratedContent]);
+    if (section === "Student verification") loadVerifications();
+  }, [authorized, section, loadNews, loadReports, loadUsers, loadDisputes, loadPayments, loadPayouts, loadSellerApplications, loadModeratedContent, loadVerifications]);
 
   useEffect(() => {
     setUserPage(1);
@@ -994,6 +1067,198 @@ function AdminDashboard({ onProfile }) {
               )}
             </>
           )}
+        </div>
+      )}
+
+      {section === "Student verification" && (
+        <div className="grid gap-5 xl:grid-cols-[minmax(280px,.8fr)_minmax(420px,1.2fr)]">
+          <section className="rounded-3xl border border-slate-200 bg-white p-4 sm:p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Campus queue</p>
+                <h4 className="mt-1 text-lg font-extrabold">Student applications</h4>
+              </div>
+              <label className="text-xs font-bold text-slate-500">
+                Status
+                <select value={verificationStatusFilter} onChange={(event) => setVerificationStatusFilter(event.target.value)} className="mt-1 block min-h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800">
+                  <option value="pending">Pending review</option>
+                  <option value="clarification_required">Clarification</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="revoked">Revoked</option>
+                  <option value="all">All statuses</option>
+                </select>
+              </label>
+            </div>
+            {loading ? <p className="py-10 text-center text-sm text-slate-500">Loading applications...</p> :
+              verifications.length === 0 ? <p className="py-10 text-center text-sm text-slate-500">No verification applications match this status.</p> :
+              <div className="mt-4 max-h-[65vh] space-y-2 overflow-y-auto pr-1">
+                {verifications.map((application) => (
+                  <button
+                    key={application._id}
+                    type="button"
+                    onClick={() => openVerificationDetail(application)}
+                    className={`w-full rounded-2xl border p-4 text-left transition ${
+                      verificationDetail?._id === application._id ? "border-blue-300 bg-blue-50" : "border-slate-200 hover:border-blue-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <p className="font-extrabold">{application.submittedName || application.user?.name || "Student"}</p>
+                    <p className="mt-1 text-xs text-slate-500">{application.registrationNumber || "Registration number unavailable"}</p>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                      <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">{application.status.replaceAll("_", " ")}</span>
+                      <span className="text-[11px] text-slate-400">{dateLabel(application.createdAt)}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>}
+          </section>
+
+          <section className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 sm:p-6">
+            {!verificationDetail ? (
+              <div className="grid min-h-80 place-items-center text-center">
+                <div>
+                  <ShieldCheck size={38} className="mx-auto text-slate-300" />
+                  <h4 className="mt-3 font-extrabold">Select an application</h4>
+                  <p className="mt-1 text-sm text-slate-500">Student details and the securely delivered document will appear here.</p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <div className="flex flex-col gap-3 border-b border-slate-100 pb-5 sm:flex-row sm:items-start sm:justify-between">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Application</p>
+                    <h4 className="mt-1 text-xl font-extrabold">{verificationDetail.submittedName || verificationDetail.user?.name}</h4>
+                    <p className="mt-1 text-sm text-slate-500">{verificationDetail.registrationNumber}</p>
+                  </div>
+                  <span className="w-fit rounded-full bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700">{verificationDetail.status.replaceAll("_", " ")}</span>
+                </div>
+
+                {verificationDocumentUrl && (
+                  <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-950">
+                    <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 text-xs text-white/70">
+                      <span>Secure document preview · expires shortly</span>
+                      <a href={verificationDocumentUrl} target="_blank" rel="noreferrer" className="font-bold text-white hover:underline">Open original</a>
+                    </div>
+                    <img src={verificationDocumentUrl} alt="Submitted student identity document" className="max-h-[420px] w-full object-contain" />
+                  </div>
+                )}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {[
+                    ["University", verificationDetail.institution?.name || "Not set"],
+                    ["Campus", verificationDetail.institution?.campuses?.find(
+                      (campus) => String(campus._id) === String(verificationDetail.campus),
+                    )?.name || "Campus-specific record"],
+                    ["Programme", verificationDetail.programme || "Not set"],
+                    ["Department", verificationDetail.department || "Not set"],
+                    ["Faculty", verificationDetail.faculty || "Not set"],
+                    ["Level", verificationDetail.level || "Not set"],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-xl bg-slate-50 p-3">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">{label}</p>
+                      <p className="mt-1 break-words text-sm font-semibold">{value}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="rounded-2xl border border-slate-200 p-4">
+                    <h5 className="font-extrabold">OCR inspection</h5>
+                    <p className="mt-1 text-xs text-slate-500">Status: {verificationDetail.inspection?.ocrStatus || "not run"}</p>
+                    <dl className="mt-3 space-y-2 text-sm">
+                      {Object.entries(verificationDetail.inspection?.extracted || {}).map(([key, value]) => (
+                        <div key={key} className="grid grid-cols-[110px_minmax(0,1fr)] gap-2 border-t border-slate-100 pt-2">
+                          <dt className="font-semibold text-slate-500">{key}</dt>
+                          <dd className="break-words">{String(value || "Not extracted")}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 p-4">
+                    <h5 className="font-extrabold">QR and official verification</h5>
+                    <p className="mt-2 text-sm text-slate-600">QR: {verificationDetail.inspection?.qrStatus || verificationDetail.qrVerification?.status || "not found"}</p>
+                    <p className="mt-2 text-sm text-slate-600">Official: {verificationDetail.inspection?.officialStatus || "not configured"}</p>
+                    {verificationDetail.qrVerification?.officialEndpoint && <p className="mt-2 break-all text-xs text-slate-400">{verificationDetail.qrVerification.officialEndpoint}</p>}
+                  </div>
+                </div>
+
+                {(verificationDetail.inspection?.findings || []).length > 0 && (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                    <h5 className="font-extrabold text-amber-950">Inspection findings</h5>
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-900">
+                      {verificationDetail.inspection.findings.map((finding, index) => <li key={index}>{finding}</li>)}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="rounded-2xl border border-slate-200 p-4">
+                  <h5 className="font-extrabold">Comparison</h5>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {Object.entries(verificationDetail.inspection?.comparisons || {}).map(([field, result]) => (
+                      <span key={field} className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+                        result === "match" ? "bg-emerald-50 text-emerald-700" :
+                        result === "mismatch" ? "bg-red-50 text-red-700" :
+                        "bg-amber-50 text-amber-700"
+                      }`}>{field}: {result}</span>
+                    ))}
+                  </div>
+                </div>
+
+                <form onSubmit={reviewVerification} className="rounded-2xl border border-slate-200 p-4 sm:p-5">
+                  <h5 className="font-extrabold">Record review decision</h5>
+                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                    <label className="text-sm font-semibold">Decision
+                      <select value={verificationReviewStatus} onChange={(event) => setVerificationReviewStatus(event.target.value)} className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3">
+                        <option value="approved">Approve</option>
+                        <option value="clarification_required">Request clarification</option>
+                        <option value="rejected">Reject</option>
+                        <option value="revoked">Revoke verification</option>
+                      </select>
+                    </label>
+                    <label className="text-sm font-semibold">Student-facing reason
+                      <input value={verificationReason} onChange={(event) => setVerificationReason(event.target.value)} maxLength={500} placeholder="Required for reject, clarification or revoke" className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 px-3" />
+                    </label>
+                    <label className="sm:col-span-2 text-sm font-semibold">Private administrator note
+                      <textarea value={verificationInternalNote} onChange={(event) => setVerificationInternalNote(event.target.value)} maxLength={2000} rows={3} placeholder="Internal findings or follow-up actions" className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-3" />
+                    </label>
+                  </div>
+                  <button type="submit" disabled={verificationSaving} className="mt-4 min-h-11 rounded-xl bg-slate-950 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-800 disabled:opacity-50">
+                    {verificationSaving ? "Recording..." : "Save decision"}
+                  </button>
+                </form>
+
+                {(verificationDetail.history || []).length > 0 && (
+                  <div className="rounded-2xl border border-slate-200 p-4">
+                    <h5 className="font-extrabold">Decision history</h5>
+                    <div className="mt-3 space-y-3">
+                      {[...verificationDetail.history].reverse().map((item, index) => (
+                        <div key={`${item.at}-${index}`} className="border-l-2 border-slate-200 pl-3">
+                          <p className="text-sm font-bold">{String(item.status).replaceAll("_", " ")}</p>
+                          {item.reason && <p className="mt-1 text-xs text-slate-600">{item.reason}</p>}
+                          <p className="mt-1 text-[11px] text-slate-400">{item.reviewedBy?.name ? `By ${item.reviewedBy.name} · ` : ""}{dateLabel(item.at)}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {(verificationDetail.internalNotes || []).length > 0 && (
+                  <div className="rounded-2xl border border-slate-200 p-4">
+                    <h5 className="font-extrabold">Private administrator notes</h5>
+                    <div className="mt-3 space-y-3">
+                      {[...verificationDetail.internalNotes].reverse().map((item, index) => (
+                        <div key={`${item.createdAt}-${index}`} className="rounded-xl bg-slate-50 p-3">
+                          <p className="whitespace-pre-wrap text-sm text-slate-700">{item.note}</p>
+                          <p className="mt-2 text-[11px] text-slate-400">
+                            {item.createdBy?.name ? `By ${item.createdBy.name} · ` : ""}{dateLabel(item.createdAt)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         </div>
       )}
 

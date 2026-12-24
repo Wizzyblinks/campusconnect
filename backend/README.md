@@ -89,6 +89,50 @@ Do not deploy the new private-image behavior until assets have been migrated;
 public Cloudinary URLs for legacy assets remain accessible until Cloudinary
 converts them and its CDN invalidation has propagated.
 
+## Direct-message encryption status
+
+Direct-message encryption is experimental and is not a Signal Protocol
+implementation. The browser uses TweetNaCl `secretbox` for message content and
+wraps a fresh message key for each active device using `nacl.box` with a static
+recipient device key. This design does **not** provide forward secrecy,
+post-compromise security, ratcheting, or robust replay/substitution protection.
+Do not describe it as production-grade end-to-end encryption.
+
+The browser stores its device secret key as bytes in IndexedDB. Losing browser
+storage loses access to messages encrypted for that device; the server cannot
+recover the key or historical messages. The device screen supports revocation
+and displays SHA-256 fingerprints. Users must compare contact fingerprints
+through a separate trusted channel. A changed or new contact key blocks sending
+until the fingerprint is reviewed, but local pins are not a signed identity
+system or key-transparency service. There is no secure device-to-device
+enrollment or recovery flow.
+
+New message text is encrypted before sending, and the backend rejects new
+plaintext message writes. The current attachment picker supports images only.
+Image bytes and their filename/type/size metadata are encrypted in the browser
+before upload; Cloudinary receives an authenticated raw ciphertext asset and
+authorized message-history responses contain short-lived download URLs.
+Cloudinary still observes upload timing and ciphertext size. Video, audio, and
+document attachment UI is not implemented.
+
+Historical plaintext messages and their existing attachment records are
+preserved, not retroactively encrypted. The UI labels legacy plaintext messages;
+the legacy-labeling script is not a cryptographic migration and has not been
+run against production data. Existing legacy attachment metadata and public
+asset URLs may remain visible until separately reviewed and migrated.
+Notifications omit message text, but server-visible metadata includes account
+and conversation IDs, sender/recipient relationships, timestamps, read state,
+active public device keys, and ciphertext sizes.
+
+The official `@signalapp/libsignal-client` package currently publishes Node
+native bindings, not a browser client suitable for this Vite application. Do
+not replace the current implementation with an unreviewed ratchet or an
+outdated protocol wrapper. Production deployment requires a maintained,
+reviewed browser-compatible protocol integration, independent security review,
+secure multi-device enrollment/recovery design, and an approved plan for legacy
+data. Serve the application only over HTTPS and maintain strong XSS defenses;
+same-origin script compromise can access browser-held keys.
+
 ## Admin broadcast notifications
 
 Administrators can send audience-targeted in-app notifications from **Admin

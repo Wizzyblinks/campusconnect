@@ -6,6 +6,7 @@ import {
   MessageCircle,
   Search,
   Send,
+  Fingerprint,
   ShieldAlert,
 } from "lucide-react";
 import { apiRequest, getFriendlyErrorMessage } from "./services/api.js";
@@ -14,6 +15,17 @@ import {
   mergeChronologicalMessages,
   messageId,
 } from "./services/messageUtils.js";
+import {
+  decryptAttachmentPayload,
+  decryptMessagePayload,
+  encryptAttachment,
+  encryptMessagePayload,
+  getOrCreateMessagingDevice,
+  getMessagingDeviceFingerprint,
+  getPeerDeviceSendBlockReason,
+  inspectPeerDeviceKeys,
+  verifyPeerDeviceKey,
+} from "./services/e2eeMessaging.js";
 
 const otherParticipant = (conversation, userId) =>
   conversation.participants?.find(
@@ -77,11 +89,84 @@ export default function Messages({
   const messageEndRef = useRef(null);
   const pendingSendRef = useRef(null);
   const handledRecipientRef = useRef("");
+  const [messagingDevice, setMessagingDevice] = useState(null);
+  const [decryptedMessages, setDecryptedMessages] = useState({});
+  const [peerDeviceKeys, setPeerDeviceKeys] = useState([]);
+  const [registeredDevices, setRegisteredDevices] = useState([]);
+  const [registeredDeviceFingerprints, setRegisteredDeviceFingerprints] = useState({});
+  const [deviceManagementOpen, setDeviceManagementOpen] = useState(false);
+  const [peerIdentityOpen, setPeerIdentityOpen] = useState(false);
+  const [deviceActionError, setDeviceActionError] = useState("");
 
   useEffect(() => {
     if (!messageImagePreview.startsWith("blob:")) return undefined;
     return () => URL.revokeObjectURL(messageImagePreview);
   }, [messageImagePreview]);
+
+  useEffect(() => {
+    let active = true;
+    getOrCreateMessagingDevice()
+      .then(async (device) => {
+        if (!active) return;
+        const registration = await apiRequest("/api/messages/keys/device", {
+          method: "PUT",
+          body: JSON.stringify({
+            deviceId: device.deviceId,
+            publicKey: device.publicKey,
+          }),
+        });
+        if (registration.device?.publicKey !== device.publicKey) {
+          throw new Error("The registered encryption key does not match this browser's key.");
+        }
+        const deviceData = await apiRequest("/api/messages/keys/devices");
+        const devices = Array.isArray(deviceData.devices) ? deviceData.devices : [];
+        const registeredCurrentDevice = devices.find((item) => item.deviceId === device.deviceId);
+        if (!registeredCurrentDevice?.active || registeredCurrentDevice.publicKey !== device.publicKey) {
+          throw new Error("The server's encryption key directory does not match this browser.");
+        }
+        setRegisteredDevices(devices);
+        setMessagingDevice(device);
+      })
+      .catch((error) => {
+        if (active) setMessageError(error.message || "Encrypted messaging keys could not be initialized.");
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!activeId || !messagingDevice) {
+      setPeerDeviceKeys([]);
+      return undefined;
+    }
+    let cancelled = false;
+    apiRequest(`/api/messages/keys/conversation/${encodeURIComponent(activeId)}`)
+      .then(async (data) => {
+        const inspected = await inspectPeerDeviceKeys(
+          Array.isArray(data.devices) ? data.devices : [],
+          user._id,
+        );
+        if (!cancelled) setPeerDeviceKeys(inspected);
+      })
+      .catch((error) => {
+        if (!cancelled) setDeviceActionError(error.message || "Could not inspect encryption identities.");
+      });
+    return () => { cancelled = true; };
+  }, [activeId, messagingDevice, user._id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all(registeredDevices.map(async (device) => [
+      device.deviceId,
+      await getMessagingDeviceFingerprint(device.publicKey),
+    ]))
+      .then((entries) => {
+        if (!cancelled) setRegisteredDeviceFingerprints(Object.fromEntries(entries));
+      })
+      .catch((error) => {
+        if (!cancelled) setDeviceActionError(error.message || "Could not calculate device fingerprints.");
+      });
+    return () => { cancelled = true; };
+  }, [registeredDevices]);
 
   const refreshConversations = useCallback(async () => {
     setLoadingConversations(true);
@@ -213,6 +298,8 @@ export default function Messages({
   const activeOther = activeConversation
     ? otherParticipant(activeConversation, user._id)
     : null;
+  const peerKeyChanged = peerDeviceKeys.some((device) => device.trustStatus === "changed");
+  const peerKeyUnverified = peerDeviceKeys.some((device) => device.trustStatus === "unverified");
   const isAccepted = activeConversation?.status === "ACCEPTED";
   const messagingRestriction = user.isRestricted
     ? "Messaging is unavailable for this account."
@@ -262,6 +349,33 @@ export default function Messages({
       socketRef.current?.emit("dm:leave", { conversationId });
     };
   }, [activeId, refreshConversations]);
+
+  useEffect(() => {
+    if (!messagingDevice) return;
+    setDecryptedMessages((current) => {
+      const next = { ...current };
+      for (const message of messages) {
+        const id = messageId(message);
+        if (message.encrypted) {
+          const plaintext = decryptMessagePayload({
+            payload: {
+              algorithm: message.cryptoAlgorithm,
+              ciphertext: message.ciphertext,
+              nonce: message.ciphertextNonce,
+              keyEnvelopes: message.keyEnvelopes,
+            },
+            deviceId: messagingDevice.deviceId,
+            userId: user._id,
+            secretKey: messagingDevice.secretKey,
+          });
+          if (plaintext !== null) next[id] = plaintext;
+        } else if (message.legacyPlaintext) {
+          next[id] = message.message;
+        }
+      }
+      return next;
+    });
+  }, [messages, messagingDevice, user._id]);
 
   useEffect(() => {
     const prefersReducedMotion = window.matchMedia(
@@ -417,13 +531,58 @@ export default function Messages({
     }
   }
 
+  async function appealConversationModeration() {
+    if (!activeId) return;
+    const reason = window.prompt("Explain why this moderation action should be reviewed:");
+    if (!reason?.trim()) return;
+    try {
+      await apiRequest("/api/moderation-appeals", {
+        method: "POST",
+        body: JSON.stringify({ conversationId: activeId, reason: reason.trim() }),
+      });
+      setNotice("Your moderation appeal has been submitted.");
+    } catch (error) {
+      setMessageError(error.message || "Could not submit the moderation appeal.");
+    }
+  }
+
+  async function downloadEncryptedAttachment(message) {
+    if (!messagingDevice || !message.attachmentCiphertextUrl) return;
+    try {
+      const response = await fetch(message.attachmentCiphertextUrl);
+      if (!response.ok) throw new Error("Attachment is unavailable.");
+      const ciphertext = new Uint8Array(await response.arrayBuffer());
+      const plaintext = decryptAttachmentPayload({
+        payload: message.attachmentEncryptedPayload,
+        userId: user._id,
+        ciphertext,
+        deviceId: messagingDevice.deviceId,
+        secretKey: messagingDevice.secretKey,
+      });
+      if (!plaintext) throw new Error("This attachment is not available on this device.");
+      const { bytes, metadata } = plaintext;
+      const mimeType = metadata.type || "application/octet-stream";
+      const blob = new Blob([bytes], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = metadata.name || "encrypted-attachment";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setMessageError(error.message || "Could not decrypt this attachment.");
+    }
+  }
+
   async function sendMessage(event) {
     event.preventDefault();
     if (!activeId || !canSendMessage || (!draft.trim() && !messageImage) || sending) return;
+    if (!messagingDevice) {
+      setMessageError("Encrypted messaging is still initializing. Please try again.");
+      return;
+    }
     const text = draft.trim();
     const formData = new FormData();
-    if (text) formData.set("message", text);
-    if (messageImage) formData.set("image", messageImage);
     if (pendingSendRef.current?.content !== text) {
       pendingSendRef.current = {
         content: text,
@@ -437,6 +596,32 @@ export default function Messages({
     setSending(true);
     setMessageError("");
     try {
+      const keyData = await apiRequest(`/api/messages/keys/conversation/${encodeURIComponent(activeId)}`);
+      const devices = Array.isArray(keyData.devices) ? keyData.devices : [];
+      if (devices.length === 0) {
+        throw new Error("This conversation has no encryption key. Reconnect or register this device.");
+      }
+      const inspected = await inspectPeerDeviceKeys(devices, user._id);
+      setPeerDeviceKeys(inspected);
+      const trustBlockReason = getPeerDeviceSendBlockReason(inspected);
+      if (trustBlockReason) throw new Error(trustBlockReason);
+      const encryptedPayload = encryptMessagePayload({
+        plaintext: text || "Encrypted attachment",
+        devices,
+      });
+      formData.set("encryptedPayload", JSON.stringify(encryptedPayload));
+      if (messageImage) {
+        const attachment = await encryptAttachment({
+          file: messageImage,
+          devices,
+        });
+        formData.set("image", attachment.encryptedBlob, "encrypted-message.bin");
+        formData.set("attachmentEncryptedPayload", JSON.stringify({
+          algorithm: attachment.encryptedPayload.algorithm,
+          nonce: attachment.encryptedPayload.nonce,
+          keyEnvelopes: attachment.encryptedPayload.keyEnvelopes,
+        }));
+      }
       const data = await apiRequest(
         `/api/messages/conversations/${activeId}/messages`,
         {
@@ -447,6 +632,10 @@ export default function Messages({
       setMessages((current) =>
         mergeChronologicalMessages(current, [data.data]),
       );
+      setDecryptedMessages((current) => ({
+        ...current,
+        [messageId(data.data)]: text || "Encrypted attachment",
+      }));
       setDraft("");
       setMessageImage(null);
       setMessageImagePreview("");
@@ -456,6 +645,43 @@ export default function Messages({
       setMessageError(error.message || "Message failed to send. You can retry.");
     } finally {
       setSending(false);
+    }
+  }
+
+  async function confirmPeerDeviceFingerprint(device) {
+    const confirmed = window.confirm(
+      `Only confirm after comparing this device fingerprint with ${activeOther?.name || "your contact"} through a separate trusted channel. If it differs, do not trust it.`,
+    );
+    if (!confirmed) return;
+    try {
+      await verifyPeerDeviceKey({
+        userId: device.userId,
+        deviceId: device.deviceId,
+        publicKey: device.publicKey,
+      });
+      setPeerDeviceKeys((current) => current.map((item) =>
+        item.deviceId === device.deviceId && item.userId === device.userId
+          ? { ...item, trustStatus: "verified" }
+          : item,
+      ));
+      setDeviceActionError("");
+    } catch (error) {
+      setDeviceActionError(error.message || "Could not save this verified device key.");
+    }
+  }
+
+  async function revokeRegisteredDevice(deviceId) {
+    if (deviceId === messagingDevice?.deviceId) return;
+    try {
+      await apiRequest(`/api/messages/keys/device/${encodeURIComponent(deviceId)}`, {
+        method: "DELETE",
+      });
+      setRegisteredDevices((current) => current.map((device) =>
+        device.deviceId === deviceId ? { ...device, active: false } : device,
+      ));
+      setDeviceActionError("");
+    } catch (error) {
+      setDeviceActionError(error.message || "Could not revoke this device.");
     }
   }
 
@@ -510,7 +736,11 @@ export default function Messages({
           >
             {conversation.status === "REPORTED"
               ? "Reported conversation"
-              : conversation.lastMessage?.message || "No messages yet"}
+              : conversation.lastMessage
+                ? conversation.lastMessage.encrypted
+                  ? "Encrypted message"
+                  : "Legacy plaintext message (not encrypted)"
+                : "No messages yet"}
           </button>
         </div>
         {conversation.unreadCount > 0 && (
@@ -531,10 +761,60 @@ export default function Messages({
             Private conversations with people across Campus Connect.
           </p>
         </div>
-        <span className="mt-3 self-start rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700 sm:mt-0">
-          {unreadTotal} unread
-        </span>
+        <div className="mt-3 flex items-center gap-2 self-start sm:mt-0">
+          <button
+            type="button"
+            onClick={() => setDeviceManagementOpen((current) => !current)}
+            aria-expanded={deviceManagementOpen}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+          >
+            <Fingerprint size={14} /> Devices
+          </button>
+          <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700">
+            {unreadTotal} unread
+          </span>
+        </div>
       </div>
+
+      {deviceManagementOpen && (
+        <section className="border-b border-slate-200 bg-slate-50 p-4 sm:px-6" aria-label="Your messaging devices">
+          <h4 className="font-bold text-slate-900">Your registered devices</h4>
+          <p className="mt-1 text-xs leading-5 text-slate-600">
+            Device keys are stored in this browser. Losing this browser storage means this device cannot decrypt its saved conversations; the server cannot recover the private key.
+          </p>
+          {deviceActionError && <p role="alert" className="mt-2 text-sm text-red-700">{deviceActionError}</p>}
+          <div className="mt-3 grid gap-2 md:grid-cols-2">
+            {registeredDevices.map((device) => (
+              <article key={device.deviceId} className="rounded-xl border border-slate-200 bg-white p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">
+                    {device.deviceId === messagingDevice?.deviceId ? "This browser" : "Registered device"}
+                    {!device.active ? " · revoked" : ""}
+                  </span>
+                  {device.active && device.deviceId !== messagingDevice?.deviceId && (
+                    <button
+                      type="button"
+                      onClick={() => revokeRegisteredDevice(device.deviceId)}
+                      className="rounded-lg border border-red-200 px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+                <p className="mt-1 break-all font-mono text-[11px] leading-5">
+                  {registeredDeviceFingerprints[device.deviceId] || "Calculating fingerprint…"}
+                </p>
+                {device.createdAt && (
+                  <p className="mt-1 text-[11px] text-slate-500">Registered {new Date(device.createdAt).toLocaleString()}</p>
+                )}
+              </article>
+            ))}
+            {registeredDevices.length === 0 && (
+              <p className="text-xs text-slate-600">No registered messaging devices are available.</p>
+            )}
+          </div>
+        </section>
+      )}
 
       {(messageError || conversationError || notice) && (
         <div className="space-y-2 px-4 pt-4 sm:px-6">
@@ -700,7 +980,20 @@ export default function Messages({
                             : "Offline"
                           : "Conversation unavailable"}
                   </p>
+                  <p className="mt-1 text-[11px] text-amber-700">
+                    Experimental encryption · no forward secrecy
+                  </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setPeerIdentityOpen((current) => !current)}
+                  aria-expanded={peerIdentityOpen}
+                  aria-label="Encryption identities and devices"
+                  title="Encryption identities and devices"
+                  className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <Fingerprint size={19} />
+                </button>
                 <button
                   type="button"
                   onClick={reportConversation}
@@ -712,10 +1005,65 @@ export default function Messages({
                 </button>
               </header>
 
+              {peerKeyChanged && (
+                <div role="alert" className="border-b border-red-300 bg-red-50 px-4 py-3 text-xs leading-5 text-red-900">
+                  A contact encryption device changed after you verified it. Sending is blocked; open encryption identities to compare the new fingerprint.
+                </div>
+              )}
+              {!peerKeyChanged && peerKeyUnverified && (
+                <div role="status" className="border-b border-amber-300 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">
+                  A contact device is new or unverified. Compare its fingerprint through a separate trusted channel before sending.
+                </div>
+              )}
+
+              {peerIdentityOpen && (
+                <section className="max-h-72 overflow-y-auto border-b border-amber-200 bg-amber-50/70 p-4 text-xs text-slate-800">
+                  <h4 className="font-bold">Encryption identities & devices</h4>
+                  <p className="mt-1 leading-5">
+                    These are fingerprints of static device keys, not Signal safety numbers. Compare them with your contact through a trusted separate channel. The server could substitute a key before the first comparison. Sending is blocked until all contact devices are verified; a changed key requires review again.
+                  </p>
+                  {deviceActionError && <p role="alert" className="mt-2 text-red-700">{deviceActionError}</p>}
+                  <div className="mt-3 space-y-3">
+                    {peerDeviceKeys.length === 0 && (
+                      <p className="text-slate-600">No active contact devices are registered.</p>
+                    )}
+                    {peerDeviceKeys.map((device) => (
+                      <article key={`${device.userId}:${device.deviceId}`} className="rounded-xl border border-amber-200 bg-white p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold">
+                            Contact device · {device.trustStatus === "verified"
+                              ? "fingerprint verified locally"
+                              : device.trustStatus === "changed"
+                                ? "key changed since verification"
+                                : "new device · not verified"}
+                          </span>
+                          {device.trustStatus !== "verified" && (
+                            <button
+                              type="button"
+                              onClick={() => confirmPeerDeviceFingerprint(device)}
+                              className="rounded-lg border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-50"
+                            >
+                              I compared this fingerprint
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-2 break-all font-mono text-[11px] leading-5">{device.fingerprint}</p>
+                        {device.registeredAt && (
+                          <p className="mt-1 text-slate-500">Registered {new Date(device.registeredAt).toLocaleString()}</p>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {activeConversation.status === "REPORTED" && (
-                <p className="border-b border-red-200 bg-red-50 p-4 text-sm text-red-800">
-                  This conversation was reported and is unavailable while it is reviewed.
-                </p>
+                <div className="border-b border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                  <p>This conversation was reported and is unavailable while it is reviewed.</p>
+                  <button type="button" onClick={appealConversationModeration} className="mt-2 font-bold underline">
+                    Appeal this moderation action
+                  </button>
+                </div>
               )}
 
               <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4 sm:p-6" aria-live="polite">
@@ -725,16 +1073,35 @@ export default function Messages({
                 {!loadingMessages && messages.length === 0 && (
                   <p className="py-8 text-center text-sm text-slate-500">No messages in this conversation yet.</p>
                 )}
+                {messages.some((message) => message.legacyPlaintext) && (
+                  <div role="note" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs leading-5 text-amber-950">
+                    Historical plaintext messages below were created before encrypted messaging. They were not encrypted retroactively and may be readable by the service.
+                  </div>
+                )}
                 {messages.map((message) => {
                   const outgoing = String(message.sender?._id || message.sender) === String(user._id);
                   return (
                     <div key={messageId(message)} className={`flex ${outgoing ? "justify-end" : "justify-start"}`}>
                       <article className={`max-w-[85%] rounded-2xl px-4 py-3 shadow-sm sm:max-w-[70%] ${outgoing ? "rounded-br-md bg-blue-700 text-white" : "rounded-bl-md border border-slate-200 bg-white text-slate-800"}`}>
-                        {message.imageUrl && (
-                          <img src={message.imageUrl} alt="Attached" className="mb-2 max-h-64 w-full rounded-xl object-contain" />
+                        {message.legacyPlaintext && (
+                          <p className={`mb-1 text-[10px] font-bold ${outgoing ? "text-amber-100" : "text-amber-800"}`}>
+                            Legacy plaintext · not end-to-end encrypted
+                          </p>
+                        )}
+                        {message.attachmentEncrypted && (
+                          <button
+                            type="button"
+                            onClick={() => downloadEncryptedAttachment(message)}
+                            className="mb-2 block text-sm font-semibold underline"
+                          >
+                            Download encrypted attachment
+                          </button>
                         )}
                         {message.message !== "Image" && (
-                          <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.message}</p>
+                          <p className="whitespace-pre-wrap break-words text-sm leading-6">
+                            {decryptedMessages[messageId(message)] ||
+                              (message.encrypted ? "Encrypted message" : message.message)}
+                          </p>
                         )}
                         <p className={`mt-1 text-right text-[10px] ${outgoing ? "text-blue-100" : "text-slate-400"}`}>
                           {formatTime(message.createdAt)}

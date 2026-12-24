@@ -27,6 +27,17 @@ const conversationSchema = new mongoose.Schema(
       default: "ACCEPTED",
     },
 
+    encryptionMode: {
+      type: String,
+      enum: ["LEGACY_PLAINTEXT", "E2EE"],
+      default: "LEGACY_PLAINTEXT",
+    },
+
+    e2eeEnabledAt: {
+      type: Date,
+      default: null,
+    },
+
     lastMessage: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "DirectMessage",

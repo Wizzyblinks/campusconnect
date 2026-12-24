@@ -13,7 +13,7 @@ const reportReasons = new Set([
 ]);
 
 const profileFields =
-  "name campus profile.avatar profile.department profile.level profile.bio vibeCheck.interests";
+  "name campus profile.avatar profile.department profile.level profile.bio vibeCheck vibeCheck.interests";
 
 const normalizeInterests = (interests) => {
   if (!Array.isArray(interests) || interests.length > 10) {
@@ -219,7 +219,7 @@ export const updatePreferences = async (req, res) => {
       return res.status(403).json({ message: "VibeCheck is for student accounts" });
     }
 
-    const { enabled, interests, consentAccepted } = req.body;
+    const { enabled, interests, hobbies = [], gender = "", interestedIn = "", relationshipPreference = "", consentAccepted } = req.body;
     const normalizedInterests = normalizeInterests(interests);
 
     if (typeof enabled !== "boolean" || normalizedInterests === null) {
@@ -243,9 +243,22 @@ export const updatePreferences = async (req, res) => {
       });
     }
 
+    if (!["Male", "Female", ""].includes(gender) ||
+        !["Male", "Female", "Both", ""].includes(interestedIn) ||
+        !["Friendship", "Dating", "Study partner", ""].includes(relationshipPreference) ||
+        !Array.isArray(hobbies) ||
+        hobbies.length > 10 ||
+        hobbies.some((value) => typeof value !== "string" || value.trim().length === 0 || value.length > 32)) {
+      return res.status(400).json({ message: "Provide valid VibeCheck preferences" });
+    }
+
     user.vibeCheck ??= {};
     user.vibeCheck.enabled = enabled;
     user.vibeCheck.interests = normalizedInterests;
+    user.vibeCheck.hobbies = hobbies.map((value) => value.trim()).filter(Boolean);
+    user.vibeCheck.gender = gender;
+    user.vibeCheck.interestedIn = interestedIn;
+    user.vibeCheck.relationshipPreference = relationshipPreference;
     if (enabled) {
       user.vibeCheck.optedInAt = new Date();
     }
@@ -291,7 +304,6 @@ export const actOnProfile = async (req, res) => {
         message: "Opt in to VibeCheck before interacting with profiles",
       });
     }
-
     const target = await User.findOne({
       _id: targetId,
       institution: req.user.institution,

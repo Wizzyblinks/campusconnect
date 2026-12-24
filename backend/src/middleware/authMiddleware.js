@@ -64,6 +64,34 @@ export const requireTermsAcceptance = (req, res, next) => {
   });
 };
 
-const protect = [authenticate, requireTermsAcceptance];
+export const requireStudentVerification = (req, res, next) => {
+  if (req.user.role === "admin" || req.user.isVerifiedStudent === true) {
+    return next();
+  }
+
+  const path = req.originalUrl || req.path || "";
+  const essentialPrefixes = [
+    "/api/auth/",
+    "/api/verification",
+    "/api/profile",
+    "/api/messages",
+    "/api/notifications",
+    "/api/institutions",
+  ];
+  if (essentialPrefixes.some((prefix) => path.startsWith(prefix))) {
+    return next();
+  }
+  if (path.startsWith("/api/marketplace/seller-status") ||
+      path.startsWith("/api/marketplace/seller-application")) {
+    return next();
+  }
+
+  return res.status(403).json({
+    code: "STUDENT_VERIFICATION_REQUIRED",
+    message: "Complete student verification before accessing this feature.",
+  });
+};
+
+const protect = [authenticate, requireTermsAcceptance, requireStudentVerification];
 
 export default protect;

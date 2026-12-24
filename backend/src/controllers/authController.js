@@ -1,5 +1,6 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
+import { OAuth2Client } from "google-auth-library";
 import User from "../models/User.js";
 import OtpToken from "../models/OtpToken.js";
 import Institution from "../models/Institution.js";
@@ -38,6 +39,105 @@ const buildOtpFailurePayload = (otpToken) => {
     attemptsRemaining,
     lockedUntil: otpToken.lockUntil,
   };
+};
+
+export const googleAuth = async (req, res) => {
+    try {
+      const { credential, institution, campus } = req.body;
+      if (!credential) {
+        return res.status(400).json({ message: "Google credential is required" });
+      }
+      if (!process.env.GOOGLE_CLIENT_ID) {
+        return res.status(503).json({ message: "Google sign-in is not configured" });
+      }
+
+      const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+      const ticket = await client.verifyIdToken({
+        idToken: credential,
+        audience: process.env.GOOGLE_CLIENT_ID,
+      });
+      const payload = ticket.getPayload();
+      if (!payload?.sub || !payload?.email || payload.email_verified !== true) {
+        return res.status(401).json({ message: "Google account verification failed" });
+      }
+
+      const normalizedEmail = normalizeEmail(payload.email);
+      let user = await User.findOne({ email: normalizedEmail });
+
+      if (user) {
+        if (user.googleId && user.googleId !== payload.sub) {
+          return res.status(409).json({ message: "This Google account is linked to another user" });
+        }
+        if (!user.googleId) {
+          user.googleId = payload.sub;
+          user.authProviders = Array.from(new Set([...(user.authProviders || []), "google", "password"]));
+          user.emailVerified = true;
+          await user.save();
+        }
+      } else {
+        if (!institution || !campus) {
+          return res.status(400).json({
+            code: "GOOGLE_ONBOARDING_REQUIRED",
+            message: "Institution and campus are required",
+          });
+        }
+        const institutionDoc = await Institution.findById(institution);
+        if (!institutionDoc) {
+          return res.status(404).json({ message: "Institution not found" });
+        }
+        if (!institutionDoc.campuses.some((item) => item._id.toString() === String(campus))) {
+          return res.status(400).json({ message: "Campus does not belong to this institution" });
+        }
+        const displayName = normalizeDisplayName(payload.name || payload.email.split("@")[0]);
+        if (!isValidDisplayName(displayName)) {
+          return res.status(400).json({ message: "Choose a valid display name to continue" });
+        }
+        const username = await createUniqueUsername(User, displayName);
+        user = await User.create({
+          name: displayName,
+          username,
+          email: normalizedEmail,
+          institution,
+          campus,
+          googleId: payload.sub,
+          authProviders: ["google"],
+          emailVerified: true,
+          emailVerifiedAt: new Date(),
+          tokenVersion: 0,
+        });
+      }
+
+      if (user.isRestricted) {
+        return res.status(403).json({ message: "Account restricted" });
+      }
+
+      const token = jwt.sign(
+        { id: user._id, tokenVersion: user.tokenVersion || 0 },
+        process.env.JWT_SECRET,
+        { expiresIn: "7d" },
+      );
+
+      return res.status(200).json({
+        message: "Google authentication successful",
+        token,
+        user: {
+          id: user._id,
+          name: user.name,
+          username: user.username,
+          email: user.email,
+          institution: user.institution,
+          campus: user.campus,
+          role: user.role,
+          isVerifiedStudent: Boolean(user.isVerifiedStudent),
+          authProviders: user.authProviders,
+        },
+      });
+    } catch (error) {
+      if (error?.message?.includes("Invalid token")) {
+        return res.status(401).json({ message: "Google sign-in was invalid or expired" });
+      }
+      return res.status(500).json({ message: "Google authentication failed" });
+    }
 };
 
 const sendVerificationOtp = async ({ user, purpose }) => {
@@ -120,6 +220,7 @@ export const register = async (req, res) => {
       institution,
       campus,
       emailVerified: false,
+      authProviders: ["password"],
       tokenVersion: 0,
     });
 

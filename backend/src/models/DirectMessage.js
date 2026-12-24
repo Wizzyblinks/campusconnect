@@ -22,9 +22,55 @@ const directMessageSchema = new mongoose.Schema(
 
     message: {
       type: String,
-      required: true,
+      default: "",
       trim: true,
       maxlength: 2000,
+    },
+
+    encrypted: {
+      type: Boolean,
+      default: false,
+    },
+
+    ciphertext: {
+      type: String,
+      default: "",
+      maxlength: 12000,
+    },
+
+    ciphertextNonce: {
+      type: String,
+      default: "",
+      maxlength: 64,
+    },
+
+    keyEnvelopes: {
+      type: [{
+        _id: false,
+        userId: { type: String, maxlength: 100, required: true },
+        deviceId: { type: String, maxlength: 100, required: true },
+        ephemeralPublicKey: { type: String, maxlength: 128, required: true },
+        nonce: { type: String, maxlength: 64, required: true },
+        ciphertext: { type: String, maxlength: 512, required: true },
+      }],
+      default: [],
+      select: false,
+    },
+
+    cryptoAlgorithm: {
+      type: String,
+      enum: ["", "nacl-secretbox-x25519-xsalsa20-poly1305"],
+      default: "",
+    },
+
+    encryptionVersion: {
+      type: Number,
+      default: 1,
+    },
+
+    legacyPlaintext: {
+      type: Boolean,
+      default: false,
     },
 
     clientMessageId: {
@@ -64,6 +110,35 @@ const directMessageSchema = new mongoose.Schema(
       select: false,
     },
 
+    attachmentEncrypted: {
+      type: Boolean,
+      default: false,
+    },
+
+    attachmentCiphertextUrl: {
+      type: String,
+      default: "",
+      maxlength: 2048,
+    },
+
+    attachmentCiphertextPublicId: {
+      type: String,
+      default: "",
+      select: false,
+    },
+
+    attachmentMetadata: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+      select: false,
+    },
+
+    attachmentEncryptedPayload: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+      select: false,
+    },
+
     isRead: {
       type: Boolean,
       default: false,
@@ -85,6 +160,11 @@ directMessageSchema.index(
     partialFilterExpression: { clientMessageId: { $type: "string" } },
   },
 );
+directMessageSchema.pre("validate", function preventNewPlaintextMessages() {
+  if (this.isNew && this.message?.trim() && this.encrypted !== true) {
+    this.invalidate("message", "New direct messages must be encrypted.");
+  }
+});
 const DirectMessage = mongoose.model("DirectMessage", directMessageSchema);
 
 export default DirectMessage;

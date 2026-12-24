@@ -41,6 +41,7 @@ import searchRoutes from "./routes/searchRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
 import followRoutes from "./routes/followRoutes.js";
 import studyRoutes from "./routes/studyRoutes.js";
+import moderationAppealRoutes from "./routes/moderationAppealRoutes.js";
 import { getConfiguredWebOrigins, isAllowedWebOrigin } from "./config/webOrigins.js";
 
 const app = express();
@@ -98,6 +99,8 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/follows", followRoutes);
 
 app.use("/api/study", studyRoutes);
+
+app.use("/api/moderation-appeals", moderationAppealRoutes);
 
 app.use("/api/verification", verificationRoutes);
 

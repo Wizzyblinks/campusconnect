@@ -1,3 +1,5 @@
+@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,600;6..72,700&display=swap");
+
 @import "tailwindcss";
 
 @theme {
@@ -372,6 +374,92 @@ textarea:focus-visible {
 
 .dark .ring-white {
   --tw-ring-color: #111827;
+}
+
+.cc-app-shell {
+  --cc-page-bg: #f3f6f2;
+  background:
+    radial-gradient(circle at 92% 8%, rgb(8 168 201 / 8%), transparent 24rem),
+    linear-gradient(135deg, rgb(20 87 184 / 3%), transparent 40%),
+    var(--cc-page-bg);
+  font-family: "DM Sans", Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+.cc-app-shell h2,
+.cc-app-shell h3 {
+  font-family: "Newsreader", Georgia, serif;
+  letter-spacing: -0.025em;
+}
+
+.cc-topbar {
+  background: rgb(255 255 255 / 92%);
+  backdrop-filter: blur(10px);
+}
+
+.cc-sidebar {
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 96%), rgb(248 250 247 / 98%)),
+    var(--cc-page-bg);
+}
+
+.cc-sidebar nav button,
+.cc-main button,
+.cc-main input,
+.cc-main textarea,
+.cc-main select {
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.cc-sidebar nav button:active,
+.cc-main button:active {
+  transform: translateY(1px);
+}
+
+.cc-main {
+  max-width: 1120px;
+  width: 100%;
+  margin-inline: auto;
+}
+
+.cc-main > div:first-child:not(.mb-6) {
+  position: relative;
+}
+
+.cc-app-shell .rounded-3xl {
+  border-radius: 1.25rem;
+}
+
+.cc-app-shell .shadow-xl,
+.cc-app-shell .shadow-lg,
+.cc-app-shell .shadow-md {
+  box-shadow: 0 12px 34px rgb(31 54 76 / 7%);
+}
+
+@media (min-width: 1024px) {
+  .cc-main {
+    padding-top: 2.25rem;
+  }
+
+  .cc-sidebar {
+    border-right-color: rgb(226 232 222);
+  }
+}
+
+.cc-auth {
+  background:
+    radial-gradient(circle at 15% 20%, rgb(8 168 201 / 12%), transparent 22rem),
+    radial-gradient(circle at 85% 82%, rgb(20 87 184 / 10%), transparent 24rem),
+    #eef3ed;
+}
+
+.cc-auth-card {
+  border-color: rgb(218 226 217);
+  box-shadow: 0 24px 70px rgb(38 70 90 / 12%);
 }
 
 @media (max-width: 640px) {

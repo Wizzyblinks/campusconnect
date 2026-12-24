@@ -14,6 +14,29 @@ const institutionSchema = new mongoose.Schema(
       trim: true,
     },
 
+    type: {
+      type: String,
+      enum: ["federal", "state", "private", "other"],
+      default: "other",
+    },
+
+    active: {
+      type: Boolean,
+      default: true,
+    },
+
+    verificationMethod: {
+      type: String,
+      enum: ["manual", "ritman_qr", "official_api"],
+      default: "manual",
+    },
+
+    officialVerificationUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
     state: {
       type: String,
       required: true,
@@ -25,6 +48,10 @@ const institutionSchema = new mongoose.Schema(
         name: {
           type: String,
           required: true,
+        },
+        active: {
+          type: Boolean,
+          default: true,
         },
       },
     ],

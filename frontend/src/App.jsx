@@ -18,6 +18,7 @@ import GlobalSearch from "./GlobalSearch.jsx";
 import StudentSuggestions from "./StudentSuggestions.jsx";
 import StudyCentre from "./StudyCentre.jsx";
 import UserCard from "./UserCard.jsx";
+import StudentVerification from "./StudentVerification.jsx";
 import { getThemePreference, persistThemePreference } from "./services/themePreference.js";
 import {
   normalizeDisplayName,
@@ -63,11 +64,11 @@ const navigation = [
   { name: "Marketplace", icon: ShoppingBag },
   { name: "Seller Dashboard", icon: Store, sellerOnly: true },
   { name: "Study Centre", icon: BookOpen },
-  { name: "Campus News", icon: Newspaper },
+  { name: "Campus News", label: "Update", icon: Newspaper },
   { name: "Messages", icon: MessageCircle },
   { name: "Communities", icon: Users },
   { name: "Cafeteria", icon: Utensils },
-  { name: "Campus Services", icon: Store },
+  { name: "Campus Services", label: "Services", icon: Store },
   { name: "Campus Match", label: "VibeCheck", icon: Heart, highlight: true },
   { name: "Discover Students", icon: GraduationCap },
   { name: "Admin Dashboard", icon: ShieldCheck, adminOnly: true },
@@ -105,9 +106,9 @@ function getSavedPendingTermsUser() {
 
 const bottomNavigation = [
   { label: "Home", page: "Home Feed", icon: Home },
-  { label: "Campus News", page: "Campus News", icon: Newspaper },
+  { label: "Update", page: "Campus News", icon: Newspaper },
   { label: "Study", page: "Study Centre", icon: BookOpen },
-  { label: "Campus Services", page: "Campus Services", icon: Store },
+  { label: "Services", page: "Campus Services", icon: Store },
   { label: "Profile", page: "Profile", icon: UserRound },
 ];
 
@@ -228,6 +229,7 @@ function SellerApplicationDialog({
 
 function App() {
   const [user, setUser] = useState(getSavedUser);
+  const [verificationGateLoaded, setVerificationGateLoaded] = useState(false);
   const [pendingTermsUser, setPendingTermsUser] = useState(getSavedPendingTermsUser);
   const [authNotice, setAuthNotice] = useState("");
   const [theme, setTheme] = useState(getThemePreference);
@@ -341,6 +343,49 @@ function App() {
     document.documentElement.classList.toggle("dark", theme === "dark");
     persistThemePreference(theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!user) {
+      setVerificationGateLoaded(false);
+      return undefined;
+    }
+    if (user.role === "admin") {
+      setVerificationGateLoaded(true);
+      return undefined;
+    }
+    let active = true;
+    setVerificationGateLoaded(false);
+    apiRequest("/api/verification/status")
+      .then((data) => {
+        if (!active) return;
+        const status = data.verification?.status;
+        const verified = status === "approved";
+        if (verified !== Boolean(user.isVerifiedStudent)) {
+          const nextUser = { ...user, isVerifiedStudent: verified };
+          localStorage.setItem("user", JSON.stringify(nextUser));
+          setUser(nextUser);
+        }
+        setVerificationGateLoaded(true);
+      })
+      .catch(() => {
+        if (active) setVerificationGateLoaded(true);
+      });
+    return () => { active = false; };
+  }, [user]);
+
+  useEffect(() => {
+    if (!user || user.role === "admin" || !verificationGateLoaded || user.isVerifiedStudent) return;
+    const essentialPages = new Set([
+      "Student Verification",
+      "Profile",
+      "Settings",
+      "Messages",
+      "Marketplace",
+    ]);
+    if (!essentialPages.has(activePage)) {
+      setActivePage("Student Verification");
+    }
+  }, [user, verificationGateLoaded, user?.isVerifiedStudent, activePage]);
 
   useEffect(() => {
     if (!user || activePage !== "Campus News") return undefined;
@@ -2031,6 +2076,11 @@ function App() {
         setSelectedNotification(notification);
         return;
       }
+      if (destination.type === "verification") {
+        setActivePage("Student Verification");
+        setVerificationGateLoaded(true);
+        return;
+      }
       if (destination.type === "news") {
         const data = await apiRequest("/api/news/campus");
         const news = Array.isArray(data.news)
@@ -2198,8 +2248,8 @@ function App() {
   }
 
   return (
-    <div className="min-h-screen bg-canvas text-slate-900">
-      <header className="sticky top-0 z-50 border-b border-slate-200 bg-white/95 shadow-sm backdrop-blur">
+    <div className="cc-app-shell min-h-screen bg-canvas text-slate-900">
+      <header className="cc-topbar sticky top-0 z-50 border-b border-slate-200 bg-white/95 shadow-sm">
         <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-1 px-2 sm:gap-4 sm:px-6">
           <div className="flex min-w-0 shrink items-center gap-1 sm:shrink-0 sm:gap-2">
             <button
@@ -2437,7 +2487,7 @@ function App() {
 
       <div className="mx-auto grid max-w-[1600px] grid-cols-1 lg:grid-cols-[245px_minmax(0,1fr)] xl:grid-cols-[245px_minmax(0,1fr)_290px]">
         <aside
-          className={`${
+          className={`cc-sidebar ${
             mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
           } fixed inset-y-16 left-0 z-40 w-[min(290px,85vw)] overflow-y-auto border-r border-slate-200 bg-white p-4 transition-transform duration-200 lg:sticky lg:top-16 lg:z-auto lg:h-[calc(100vh-4rem)] lg:w-auto lg:translate-x-0`}
         >
@@ -2582,7 +2632,7 @@ function App() {
           </p>
         </aside>
 
-        <main className="min-w-0 px-4 py-6 pb-28 sm:px-6 lg:px-8 lg:pb-8">
+        <main className="cc-main min-w-0 px-4 py-6 pb-28 sm:px-6 lg:px-8 lg:pb-8">
           <div className="mb-6 md:hidden">
             <GlobalSearch onSelect={selectSearchResult} onProfile={openUserProfile} />
           </div>
@@ -2622,7 +2672,11 @@ function App() {
                 ? "Your Campus, Your World 👋"
                 : activePage === "Campus Match"
                   ? "VibeCheck"
-                  : activePage}
+                  : activePage === "Campus News"
+                    ? "Update"
+                    : activePage === "Campus Services"
+                      ? "Services"
+                      : activePage}
             </h2>
 
             <p className="mt-2 text-sm leading-6 text-slate-500">
@@ -2639,6 +2693,13 @@ function App() {
           </div>
 
           {activePage === "Study Centre" && <StudyCentre user={user} onProfile={openUserProfile} />}
+
+          {activePage === "Student Verification" && (
+            <StudentVerification
+              user={user}
+              onSupport={() => setActivePage("Messages")}
+            />
+          )}
 
           {activePage === "Campus Services" && (
             <CampusServices
@@ -4125,6 +4186,7 @@ function App() {
             activePage !== "Messages" &&
             activePage !== "Admin Dashboard" &&
             activePage !== "Discover Students" &&
+            activePage !== "Student Verification" &&
             activePage !== "Study Centre" &&
             activePage !== "Profile" &&
             activePage !== "Settings" &&
@@ -4520,7 +4582,7 @@ function App() {
                 </div>
 
                 <div>
-                  <p className="text-sm font-semibold">Campus Services</p>
+                  <p className="text-sm font-semibold">Services</p>
 
                   <p className="mt-1 text-xs text-slate-500">
                     Find local businesses and essential services

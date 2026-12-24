@@ -14,8 +14,8 @@ import { safelyCreateNotification } from "../services/notificationService.js";
 import cloudinary from "../config/cloudinary.js";
 import {
   createPrivateImageAccessUrl,
-  uploadImageBuffer,
 } from "../services/cloudinaryImageUpload.js";
+import { uploadBufferToCloudinary } from "../services/cloudinaryUpload.js";
 
 const getMessagingBlock = (firstUserId, secondUserId) =>
   VibeCheckInteraction.exists({
@@ -25,6 +25,18 @@ const getMessagingBlock = (firstUserId, secondUserId) =>
       { actor: secondUserId, target: firstUserId },
     ],
   });
+
+const removeUnpersistedEncryptedAttachment = async (asset) => {
+  if (!asset?.publicId) return;
+  try {
+    await cloudinary.uploader.destroy(asset.publicId, {
+      resource_type: "raw",
+      type: "authenticated",
+    });
+  } catch (error) {
+    console.error("Could not remove temporary encrypted attachment:", error.message);
+  }
+};
 
 export const searchMessageRecipients = async (req, res) => {
   try {
@@ -255,11 +267,16 @@ export const sendDirectMessage = async (req, res) => {
         }).select("_id")
       : null;
     if (req.file && !existingMessage) {
-      uploadedImage = await uploadImageBuffer(
-        req.file,
-        "campus-connect/messages",
-        { privateAsset: true },
-      );
+      uploadedImage = await uploadBufferToCloudinary({
+        buffer: req.file.buffer,
+        folder: "campus-connect/private/encrypted-messages",
+        resourceType: "raw",
+        options: {
+          type: "authenticated",
+          access_mode: "authenticated",
+          overwrite: false,
+        },
+      });
     }
     if (!canSendInConversation(conversation)) {
       throw new MessagingError(
@@ -267,9 +284,27 @@ export const sendDirectMessage = async (req, res) => {
         "This conversation is unavailable while it is under review.",
       );
     }
+    let encryptedPayload = req.body?.encryptedPayload;
+    if (typeof encryptedPayload === "string") {
+      try {
+        encryptedPayload = JSON.parse(encryptedPayload);
+      } catch {
+        throw new MessagingError(400, "The encrypted message payload is invalid");
+      }
+    }
+    let attachmentEncryptedPayload = req.body?.attachmentEncryptedPayload;
+    if (typeof attachmentEncryptedPayload === "string") {
+      try {
+        attachmentEncryptedPayload = JSON.parse(attachmentEncryptedPayload);
+      } catch {
+        attachmentEncryptedPayload = null;
+      }
+    }
     const populatedMessage = existingMessage
       ? await DirectMessage.findById(existingMessage._id)
-        .select("+imagePublicId +imageFormat +imageDeliveryType")
+        .select(
+          "+imagePublicId +imageFormat +imageDeliveryType +keyEnvelopes +attachmentEncryptedPayload +attachmentCiphertextPublicId",
+        )
         .populate(
           "sender",
           "name profile.avatar",
@@ -278,22 +313,39 @@ export const sendDirectMessage = async (req, res) => {
           conversation,
           senderId: req.user._id,
           receiverId,
-          content: req.body?.message,
           clientMessageId: req.body?.clientMessageId,
-          imageUrl: uploadedImage?.url || "",
-          imagePublicId: uploadedImage?.publicId || "",
-          imageFormat: uploadedImage?.format || "",
-          imageDeliveryType: uploadedImage?.deliveryType || "upload",
+          imageUrl: "",
+          imagePublicId: "",
+          imageFormat: "",
+          imageDeliveryType: uploadedImage ? "authenticated" : "upload",
+          encryptedPayload,
+          attachmentEncrypted: Boolean(uploadedImage),
+          attachmentCiphertextPublicId: uploadedImage?.publicId || "",
+          attachmentEncryptedPayload,
         });
     messagePersisted = true;
     const responseMessage = populatedMessage.toObject();
-    responseMessage.imageUrl = responseMessage.messageType === "IMAGE" &&
+    responseMessage.imageUrl = !responseMessage.attachmentEncrypted &&
+      responseMessage.messageType === "IMAGE" &&
       responseMessage.imageDeliveryType === "authenticated"
       ? createPrivateImageAccessUrl(responseMessage.imagePublicId, responseMessage.imageFormat)
       : "";
+    if (responseMessage.attachmentEncrypted && responseMessage.attachmentCiphertextPublicId) {
+      responseMessage.attachmentCiphertextUrl = cloudinary.utils.private_download_url(
+        responseMessage.attachmentCiphertextPublicId,
+        "bin",
+        {
+          resource_type: "raw",
+          type: "authenticated",
+          expires_at: Math.floor(Date.now() / 1000) + 300,
+        },
+      );
+    }
     delete responseMessage.imagePublicId;
     delete responseMessage.imageFormat;
     delete responseMessage.imageDeliveryType;
+    delete responseMessage.attachmentCiphertextPublicId;
+    delete responseMessage.attachmentMetadata;
 
     const io = req.app.get("io");
     await safelyCreateNotification({
@@ -320,14 +372,10 @@ export const sendDirectMessage = async (req, res) => {
     });
   } catch (error) {
     if (error instanceof MessagingError) {
-      if (uploadedImage?.publicId && !messagePersisted) {
-        await cloudinary.uploader.destroy(uploadedImage.publicId, { resource_type: "image" });
-      }
+      if (!messagePersisted) await removeUnpersistedEncryptedAttachment(uploadedImage);
       return res.status(error.status).json({ message: error.message });
     }
-    if (uploadedImage?.publicId && !messagePersisted) {
-      await cloudinary.uploader.destroy(uploadedImage.publicId, { resource_type: "image" });
-    }
+    if (!messagePersisted) await removeUnpersistedEncryptedAttachment(uploadedImage);
     if (error.statusCode) {
       return res.status(error.statusCode).json({ message: error.message });
     }
@@ -351,7 +399,7 @@ export const getMyConversations = async (req, res) => {
       .populate("participants", "name username profile.avatar isOnline")
       .populate({
         path: "lastMessage",
-        select: "message sender receiver createdAt isRead",
+        select: "encrypted legacyPlaintext sender receiver createdAt isRead",
         populate: { path: "sender", select: "name profile.avatar" },
       })
       .sort({ lastMessageAt: -1, createdAt: -1 });
@@ -394,7 +442,7 @@ export const getConversationMessages = async (req, res) => {
       { $set: { isRead: true } },
     );
     const messages = await DirectMessage.find({ conversation: conversationId })
-      .select("conversation sender receiver message messageType imageUrl imagePublicId imageFormat imageDeliveryType isRead createdAt clientMessageId")
+      .select("conversation sender receiver message encrypted ciphertext ciphertextNonce cryptoAlgorithm encryptionVersion legacyPlaintext messageType imageUrl attachmentEncrypted attachmentCiphertextUrl isRead createdAt clientMessageId +keyEnvelopes +imagePublicId +imageFormat +imageDeliveryType +attachmentCiphertextPublicId +attachmentEncryptedPayload")
       .populate("sender", "name username profile.avatar")
       .sort({ createdAt: -1 })
       .limit(200)
@@ -409,6 +457,19 @@ export const getConversationMessages = async (req, res) => {
       delete safeMessage.imagePublicId;
       delete safeMessage.imageFormat;
       delete safeMessage.imageDeliveryType;
+      delete safeMessage.attachmentMetadata;
+      if (safeMessage.attachmentEncrypted && safeMessage.attachmentCiphertextPublicId) {
+        safeMessage.attachmentCiphertextUrl = cloudinary.utils.private_download_url(
+          safeMessage.attachmentCiphertextPublicId,
+          "bin",
+          {
+            resource_type: "raw",
+            type: "authenticated",
+            expires_at: Math.floor(Date.now() / 1000) + 300,
+          },
+        );
+      }
+      delete safeMessage.attachmentCiphertextPublicId;
       return safeMessage;
     });
     const io = req.app.get("io");

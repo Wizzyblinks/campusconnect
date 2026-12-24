@@ -271,7 +271,7 @@ export function CampusServices({ user, onOpenProfile, onMessage }) {
           Around your campus
         </p>
         <h3 className="mt-2 text-2xl font-extrabold sm:text-3xl">
-          Campus Services
+          Services
         </h3>
         <p className="mt-3 max-w-2xl text-sm leading-6 text-blue-100">
           Find trusted local services, businesses, and everyday essentials
@@ -602,7 +602,7 @@ export function CampusServicesAdmin({ onOpenProfile }) {
         <p className="text-xs font-bold uppercase tracking-[0.2em] text-blue-700">
           Administration
         </p>
-        <h3 className="mt-2 text-2xl font-extrabold">Campus Services</h3>
+        <h3 className="mt-2 text-2xl font-extrabold">Services</h3>
         <p className="mt-2 text-sm text-slate-500">
           Create and maintain the service directory for your campus.
         </p>

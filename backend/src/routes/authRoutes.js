@@ -15,6 +15,7 @@ import {
   verifyPasswordResetOtp,
   resendPasswordResetOtp,
   resetPassword,
+  googleAuth,
 } from "../controllers/authController.js";
 
 const router = express.Router();
@@ -27,6 +28,7 @@ router.post("/verify-password-reset-otp", verifyPasswordResetOtp);
 router.post("/resend-password-reset-otp", resendPasswordResetOtp);
 router.post("/reset-password", resetPassword);
 router.post("/login", login);
+router.post("/google", googleAuth);
 router.post("/logout", authenticate, logoutSession);
 router.post("/decline-terms", authenticate, declineTerms);
 router.get("/terms-version", getTermsVersion);

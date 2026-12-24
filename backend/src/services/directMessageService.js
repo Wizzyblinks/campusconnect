@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import Conversation from "../models/Conversation.js";
 import DirectMessage from "../models/DirectMessage.js";
 import User from "../models/User.js";
+import MessagingDevice from "../models/MessagingDevice.js";
 import VibeCheckInteraction from "../models/VibeCheckInteraction.js";
 import { isConversationParticipant } from "./conversationAccess.js";
 
@@ -83,25 +84,94 @@ export const persistDirectMessage = async ({
   conversation,
   senderId,
   receiverId,
-  content,
   clientMessageId,
   imageUrl = "",
   imagePublicId = "",
   imageFormat = "",
   imageDeliveryType = "upload",
+  encryptedPayload = null,
+  attachmentEncrypted = false,
+  attachmentCiphertextPublicId = "",
+  attachmentEncryptedPayload = null,
 }) => {
-  if (typeof content !== "string" && !imageUrl) {
-    throw new MessagingError(400, "Message must be text");
+  const payload = encryptedPayload;
+  if (!payload ||
+      payload.algorithm !== "nacl-secretbox-x25519-xsalsa20-poly1305" ||
+      typeof payload.ciphertext !== "string" ||
+      typeof payload.nonce !== "string" ||
+      !Array.isArray(payload.keyEnvelopes) ||
+      payload.keyEnvelopes.length === 0 ||
+      payload.keyEnvelopes.length > 64) {
+    throw new MessagingError(400, "An encrypted message payload is required");
   }
-  const message = typeof content === "string" ? content.trim() : "";
-  if (!imageUrl && (!message || message.length > 2000)) {
-    throw new MessagingError(
-      400,
-      "Message must contain between 1 and 2000 characters",
-    );
+  const activeDevices = await MessagingDevice.find({
+    user: { $in: conversation.participants },
+    active: true,
+  }).select("user deviceId").lean();
+  const requiredDevices = new Set(
+    activeDevices.map((device) => `${device.user.toString()}:${device.deviceId}`),
+  );
+  const participantIds = new Set(conversation.participants.map((participant) => participant.toString()));
+  if (
+    conversation.participants.some((participant) =>
+      !activeDevices.some((device) => device.user.toString() === participant.toString()),
+    ) ||
+    payload.keyEnvelopes.length !== requiredDevices.size
+  ) {
+    throw new MessagingError(409, "All conversation participants must register an active encryption device.");
   }
-  if (message.length > 2000) {
-    throw new MessagingError(400, "Message must contain between 1 and 2000 characters");
+  const validateEnvelopes = (envelopes, label) => {
+    if (!Array.isArray(envelopes) || envelopes.length !== requiredDevices.size) {
+      throw new MessagingError(400, `Encrypted ${label} key envelopes are invalid.`);
+    }
+    const submittedDevices = new Set();
+    for (const envelope of envelopes) {
+      if (!envelope ||
+          typeof envelope.userId !== "string" ||
+          typeof envelope.deviceId !== "string" ||
+          typeof envelope.ephemeralPublicKey !== "string" ||
+          typeof envelope.nonce !== "string" ||
+          typeof envelope.ciphertext !== "string") {
+        throw new MessagingError(400, `Encrypted ${label} key envelopes are invalid.`);
+      }
+      const deviceKey = `${envelope.userId}:${envelope.deviceId}`;
+      if (
+        !participantIds.has(envelope.userId) ||
+        !requiredDevices.has(deviceKey) ||
+        submittedDevices.has(deviceKey)
+      ) {
+        throw new MessagingError(400, `Encrypted ${label} recipients are invalid.`);
+      }
+      submittedDevices.add(deviceKey);
+    }
+    if (submittedDevices.size !== requiredDevices.size) {
+      throw new MessagingError(400, `An encrypted ${label} envelope is missing for a registered device.`);
+    }
+    return envelopes.map(({ userId, deviceId, ephemeralPublicKey, nonce, ciphertext }) => ({
+      userId,
+      deviceId,
+      ephemeralPublicKey,
+      nonce,
+      ciphertext,
+    }));
+  };
+  const messageEnvelopes = validateEnvelopes(payload.keyEnvelopes, "message");
+  let safeAttachmentPayload = null;
+  if (attachmentEncrypted) {
+    if (
+      typeof attachmentCiphertextPublicId !== "string" || !attachmentCiphertextPublicId ||
+      attachmentEncryptedPayload?.algorithm !== payload.algorithm ||
+      typeof attachmentEncryptedPayload?.nonce !== "string"
+    ) {
+      throw new MessagingError(400, "An encrypted attachment payload is required.");
+    }
+    safeAttachmentPayload = {
+      algorithm: attachmentEncryptedPayload.algorithm,
+      nonce: attachmentEncryptedPayload.nonce,
+      keyEnvelopes: validateEnvelopes(attachmentEncryptedPayload.keyEnvelopes, "attachment"),
+    };
+  } else if (attachmentEncryptedPayload) {
+    throw new MessagingError(400, "Attachment encryption metadata was supplied without an attachment.");
   }
   if (
     typeof clientMessageId !== "string" ||
@@ -122,12 +192,22 @@ export const persistDirectMessage = async ({
         conversation: conversation._id,
         sender: senderId,
         receiver: receiverId,
-        message: message || "Image",
-        messageType: imageUrl ? "IMAGE" : "TEXT",
+        message: "",
+        encrypted: true,
+        ciphertext: payload.ciphertext,
+        ciphertextNonce: payload.nonce,
+        keyEnvelopes: messageEnvelopes,
+        cryptoAlgorithm: payload.algorithm,
+        encryptionVersion: 2,
+        legacyPlaintext: false,
+        messageType: imageUrl || attachmentEncrypted ? "IMAGE" : "TEXT",
         imageUrl,
         imagePublicId,
         imageFormat,
         imageDeliveryType,
+        attachmentEncrypted,
+        attachmentCiphertextPublicId,
+        attachmentEncryptedPayload: safeAttachmentPayload,
         clientMessageId,
       });
     } catch (error) {
@@ -153,5 +233,7 @@ export const persistDirectMessage = async ({
   return DirectMessage.findById(savedMessage._id).populate(
     "sender",
     "name profile.avatar",
-  ).select("+imagePublicId +imageFormat +imageDeliveryType");
+  ).select(
+    "+imagePublicId +imageFormat +imageDeliveryType +keyEnvelopes +attachmentEncryptedPayload +attachmentCiphertextPublicId",
+  );
 };

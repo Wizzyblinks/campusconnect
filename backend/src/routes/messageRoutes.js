@@ -2,6 +2,12 @@ import express from "express";
 import mongoose from "mongoose";
 import multer from "multer";
 import uploadDirectMessageImage from "../middleware/directMessageUploadMiddleware.js";
+import {
+  getMyMessagingDevices,
+  getConversationMessagingKeys,
+  registerMessagingDevice,
+  revokeMessagingDevice,
+} from "../controllers/messagingKeyController.js";
 
 import protect from "../middleware/authMiddleware.js";
 
@@ -25,6 +31,11 @@ router.param("conversationId", (req, res, next, conversationId) => {
 });
 
 router.get("/users", protect, searchMessageRecipients);
+
+router.put("/keys/device", protect, registerMessagingDevice);
+router.get("/keys/devices", protect, getMyMessagingDevices);
+router.delete("/keys/device/:deviceId", protect, revokeMessagingDevice);
+router.get("/keys/conversation/:conversationId", protect, getConversationMessagingKeys);
 
 router.post("/conversations", protect, startConversation);
 

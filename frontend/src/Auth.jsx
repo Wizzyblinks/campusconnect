@@ -24,6 +24,7 @@ function Auth({ onLogin, notice = "" }) {
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const resendInFlight = useRef(false);
+  const googleButtonRef = useRef(null);
   const [verificationEmail, setVerificationEmail] = useState("");
   const [resetEmail, setResetEmail] = useState("");
   const [otpCode, setOtpCode] = useState("");
@@ -74,6 +75,71 @@ function Auth({ onLogin, notice = "" }) {
 
     return () => clearInterval(timer);
   }, [resendSeconds]);
+
+  useEffect(() => {
+    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+    if (!clientId || !googleButtonRef.current) return undefined;
+
+    const initializeGoogle = () => {
+      if (!window.google?.accounts?.id) return;
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async (response) => {
+          setError("");
+          setLoading(true);
+          try {
+            const data = await apiRequest("/api/auth/google", {
+              method: "POST",
+              body: JSON.stringify({
+                credential: response.credential,
+                institution: form.institution || undefined,
+                campus: form.campus || undefined,
+              }),
+            });
+            if (!data.token || !data.user) {
+              throw new Error("The server did not return a valid sign-in session.");
+            }
+            localStorage.setItem("token", data.token);
+            localStorage.setItem("user", JSON.stringify(data.user));
+            if (typeof onLogin === "function") {
+              onLogin(data.user);
+            } else {
+              window.location.reload();
+            }
+          } catch (err) {
+            setError(err.message || "Google authentication failed.");
+          } finally {
+            setLoading(false);
+          }
+        },
+      });
+      googleButtonRef.current.replaceChildren();
+      window.google.accounts.id.renderButton(googleButtonRef.current, {
+        theme: "outline",
+        size: "large",
+        width: 320,
+        text: mode === "register" ? "signup_with" : "signin_with",
+        shape: "pill",
+      });
+    };
+
+    if (window.google?.accounts?.id) {
+      initializeGoogle();
+      return undefined;
+    }
+
+    const existingScript = document.querySelector('script[data-google-identity]');
+    const script = existingScript || document.createElement("script");
+    if (!existingScript) {
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      script.defer = true;
+      script.dataset.googleIdentity = "true";
+      document.head.appendChild(script);
+    }
+    script.addEventListener("load", initializeGoogle);
+    return () => script.removeEventListener("load", initializeGoogle);
+  }, [form.institution, form.campus, mode, onLogin]);
 
   const selectedInstitution = institutions.find(
     (institution) => institution._id === form.institution,
@@ -382,8 +448,8 @@ function Auth({ onLogin, notice = "" }) {
 
   if (view === "verifySignup") {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10">
-        <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-xl sm:p-8">
+      <div className="cc-auth flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10">
+        <div className="cc-auth-card w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-xl sm:p-8">
           {renderFormHeader()}
 
           <div className="mb-6 flex items-center gap-2 text-sm font-medium text-slate-600">
@@ -701,6 +767,17 @@ function Auth({ onLogin, notice = "" }) {
           <div role="status" className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
             {notice}
           </div>
+        )}
+
+        {import.meta.env.VITE_GOOGLE_CLIENT_ID && (
+          <>
+            <div ref={googleButtonRef} className="mb-4 flex min-h-11 justify-center" />
+            <div className="mb-4 flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">
+              <span className="h-px flex-1 bg-slate-200" />
+              <span>or continue with email</span>
+              <span className="h-px flex-1 bg-slate-200" />
+            </div>
+          </>
         )}
 
         {mode === "login" ? (
