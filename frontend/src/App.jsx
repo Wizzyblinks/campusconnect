@@ -28,6 +28,7 @@ import {
 } from "./services/userIdentity.js";
 import { hasAcceptedCurrentTerms } from "./services/termsAcceptance.js";
 import { resolveNotificationDestination } from "./services/notificationNavigation.js";
+import { canRequestTrending } from "./services/trendingAccess.js";
 import campusConnectLogo from "./assets/cclogo.jpeg";
 import {
   Home,
@@ -654,7 +655,13 @@ function App() {
   }, [user, postsReload, feedSeed]);
 
   useEffect(() => {
-    if (!user || activePage !== "Home Feed") return undefined;
+    if (!canRequestTrending(user, verificationGateLoaded)) {
+      setTrending({ posts: [], hashtags: [] });
+      setTrendingError("");
+      setTrendingLoading(false);
+      return undefined;
+    }
+    if (activePage !== "Home Feed") return undefined;
     let cancelled = false;
     setTrendingLoading(true);
     setTrendingError("");
@@ -669,7 +676,7 @@ function App() {
         if (!cancelled) setTrendingLoading(false);
       });
     return () => { cancelled = true; };
-  }, [activePage, user, postsReload]);
+  }, [activePage, user, postsReload, verificationGateLoaded]);
 
   useEffect(() => {
     if (!user) return;

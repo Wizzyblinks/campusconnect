@@ -99,7 +99,7 @@ const verificationSchema = new mongoose.Schema(
       },
       qrStatus: {
         type: String,
-        enum: ["not_found", "unsupported", "invalid", "unavailable", "pending", "verified", "failed"],
+        enum: ["not_found", "unsupported", "invalid", "unavailable", "pending", "verified", "decoded", "failed"],
         default: "not_found",
       },
       officialStatus: {

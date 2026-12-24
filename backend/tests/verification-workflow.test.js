@@ -80,6 +80,20 @@ test("verification gate blocks protected content while preserving essential rout
   requireStudentVerification({ user, originalUrl: "/api/verification/status" }, essential, () => { continued = true; });
   assert.equal(continued, true);
 
+  const trending = createResponse();
+  continued = false;
+  requireStudentVerification({ user, originalUrl: "/api/search/trending" }, trending, () => { continued = true; });
+  assert.equal(trending.statusCode, 403);
+  assert.equal(trending.body.code, "STUDENT_VERIFICATION_REQUIRED");
+
+  const verifiedTrending = createResponse();
+  continued = false;
+  requireStudentVerification({
+    user: { ...user, isVerifiedStudent: true },
+    originalUrl: "/api/search/trending",
+  }, verifiedTrending, () => { continued = true; });
+  assert.equal(continued, true);
+
   const sellerApplication = createResponse();
   continued = false;
   requireStudentVerification({ user, originalUrl: "/api/marketplace/seller-application" }, sellerApplication, () => { continued = true; });

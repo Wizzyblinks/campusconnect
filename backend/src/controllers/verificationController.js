@@ -1,4 +1,3 @@
-import verifyStudentDocument from "../services/aiVerificationService.js";
 import Verification from "../models/Verification.js";
 import User from "../models/User.js";
 import Institution from "../models/Institution.js";
@@ -6,7 +5,7 @@ import { uploadBufferToCloudinary } from "../services/cloudinaryUpload.js";
 import cloudinary from "../config/cloudinary.js";
 import crypto from "node:crypto";
 import mongoose from "mongoose";
-import { decodeQrCode, decodeSupportedBarcode, inspectRitmanQrPayload } from "../services/qrVerificationService.js";
+import { runVerificationInspections } from "../services/verificationInspection.js";
 import { validateVerificationImage } from "../services/documentFileValidation.js";
 import { safelyCreateNotification } from "../services/notificationService.js";
 import {
@@ -197,10 +196,13 @@ export const submitVerification = async (req, res) => {
       },
     });
 
-    const aiResult = await verifyStudentDocument(req.file, documentType);
-    const decodedQr = await decodeQrCode(req.file.buffer, req.file.mimetype);
-    const decodedBarcode = await decodeSupportedBarcode(req.file.buffer, req.file.mimetype);
-    const qrResult = inspectRitmanQrPayload(decodedQr.data, place.institutionName);
+    const {
+      aiResult,
+      decodedQr,
+      decodedBarcode,
+      qrResult,
+      findings: inspectionFindings,
+    } = await runVerificationInspections(req.file, documentType, place.institutionName);
     const extracted = aiResult.extracted && typeof aiResult.extracted === "object"
       ? aiResult.extracted
       : {};
@@ -217,6 +219,7 @@ export const submitVerification = async (req, res) => {
     const findings = [
       ...comparison.findings,
       ...(Array.isArray(aiResult.findings) ? aiResult.findings : []),
+      ...inspectionFindings,
     ].slice(0, 30);
 
     const finalStatus = "manual_review";
