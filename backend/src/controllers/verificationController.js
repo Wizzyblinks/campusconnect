@@ -6,6 +6,11 @@ import cloudinary from "../config/cloudinary.js";
 import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { runVerificationInspections } from "../services/verificationInspection.js";
+import {
+  applyVerificationDecision,
+  verificationReviewRequiresReason,
+  verificationReviewStatuses,
+} from "../services/verificationReview.js";
 import { validateVerificationImage } from "../services/documentFileValidation.js";
 import { safelyCreateNotification } from "../services/notificationService.js";
 import {
@@ -42,8 +47,51 @@ export const verificationAdminScope = (user) => {
   return { $or: scopes };
 };
 
+export const verificationMatchesAdminScope = (verification, user) =>
+  verificationAdminScope(user).$or.some((scope) =>
+    Object.entries(scope).every(([field, expected]) => {
+      const actual = verification[field];
+      if (expected && typeof expected === "object" &&
+          Object.prototype.hasOwnProperty.call(expected, "$ne")) {
+        return String(actual || "") !== String(expected.$ne);
+      }
+      if (expected === null) return actual == null;
+      return String(actual || "") === String(expected);
+    }),
+  );
+
+export const buildVerificationListFilter = (status, user) => {
+  const filter = verificationAdminScope(user);
+  if (status === "pending") {
+    filter.status = { $in: ["pending", "manual_review", "clarification_required"] };
+  } else if (status !== "all") {
+    filter.status = status;
+  }
+  return filter;
+};
+
 export const canResubmitVerification = (status) =>
   ["rejected", "clarification_required", "revoked"].includes(status);
+
+const notifyVerificationAdmins = async ({ verification, student, io }) => {
+  const admins = await User.find({
+    role: "admin",
+    isRestricted: { $ne: true },
+  }).select("_id institution campus").lean();
+  const recipients = admins.filter((admin) => verificationMatchesAdminScope(verification, admin));
+  await Promise.all(recipients.map((admin) => safelyCreateNotification({
+    io,
+    recipient: admin._id,
+    actor: student._id,
+    type: "verification",
+    category: "Platform Update",
+    title: "New student verification application",
+    message: `${verification.submittedName} submitted a student verification application for ${verification.institutionName}, ${verification.campusName}.`,
+    targetType: "verification_admin",
+    targetId: verification._id,
+    sourceId: verification._id,
+  })));
+};
 
 export const compareVerificationFields = ({ submitted, extracted, institutionName }) => {
   const comparisons = {};
@@ -69,7 +117,15 @@ export const compareVerificationFields = ({ submitted, extracted, institutionNam
   return { comparisons, findings };
 };
 
-export const submitVerification = async (req, res) => {
+export const submitVerification = async (req, res, services = {}) => {
+  const VerificationModel = services.VerificationModel || Verification;
+  const InstitutionModel = services.InstitutionModel || Institution;
+  const cloudinaryClient = services.cloudinaryClient || cloudinary;
+  const uploadDocument = services.uploadDocument || uploadBufferToCloudinary;
+  const inspectDocument = services.inspectDocument || runVerificationInspections;
+  const notifyAdmins = services.notifyAdmins || notifyVerificationAdmins;
+  const notifyStudent = services.notifyStudent || safelyCreateNotification;
+
   try {
     const {
       documentType,
@@ -91,7 +147,7 @@ export const submitVerification = async (req, res) => {
       });
     }
 
-    const existingVerification = await Verification.findOne({
+    const existingVerification = await VerificationModel.findOne({
       user: req.user._id,
     }).select("+history +documentPublicId");
 
@@ -131,12 +187,12 @@ export const submitVerification = async (req, res) => {
     }
     let institutionDoc = null;
     if (institutionId) {
-      institutionDoc = await Institution.findById(institutionId);
+      institutionDoc = await InstitutionModel.findById(institutionId);
       if (!institutionDoc) {
         return res.status(404).json({ message: "Institution not found" });
       }
     } else if (requestedInstitutionName) {
-      institutionDoc = await Institution.findOne({
+      institutionDoc = await InstitutionModel.findOne({
         name: { $regex: `^${escapeRegExp(requestedInstitutionName)}$`, $options: "i" },
       });
     }
@@ -162,7 +218,7 @@ export const submitVerification = async (req, res) => {
       .update(req.file.buffer)
       .digest("hex");
 
-    const duplicateFile = await Verification.findOne({
+    const duplicateFile = await VerificationModel.findOne({
       duplicateSubmissionHash,
       _id: { $ne: existingVerification?._id },
     }).select("_id");
@@ -171,13 +227,13 @@ export const submitVerification = async (req, res) => {
     }
 
     if (registrationNumber) {
-      const duplicateRegistration = await Verification.findOne({
+      const duplicateRegistration = await VerificationModel.findOne({
         registrationNumber: String(registrationNumber).trim(),
         institution: place.institution,
         campus: place.campus,
         ...(place.institution ? {} : { institutionName: place.institutionName }),
         ...(place.campus ? {} : { campusName: place.campusName }),
-        status: { $in: ["pending", "manual_review", "approved"] },
+        status: { $in: ["pending", "flagged", "manual_review", "approved"] },
         user: { $ne: req.user._id },
       }).select("_id");
       if (duplicateRegistration) {
@@ -185,7 +241,7 @@ export const submitVerification = async (req, res) => {
       }
     }
 
-    const uploaded = await uploadBufferToCloudinary({
+    const uploaded = await uploadDocument({
       buffer: req.file.buffer,
       folder: "campus-connect/private/student-verifications",
       resourceType: "image",
@@ -196,16 +252,6 @@ export const submitVerification = async (req, res) => {
       },
     });
 
-    const {
-      aiResult,
-      decodedQr,
-      decodedBarcode,
-      qrResult,
-      findings: inspectionFindings,
-    } = await runVerificationInspections(req.file, documentType, place.institutionName);
-    const extracted = aiResult.extracted && typeof aiResult.extracted === "object"
-      ? aiResult.extracted
-      : {};
     const submitted = {
       name: String(submittedName).trim(),
       registrationNumber: String(registrationNumber).trim(),
@@ -215,15 +261,6 @@ export const submitVerification = async (req, res) => {
       faculty: String(faculty).trim(),
       level: String(level).trim(),
     };
-    const comparison = compareVerificationFields({ submitted, extracted, institutionName: place.institutionName });
-    const findings = [
-      ...comparison.findings,
-      ...(Array.isArray(aiResult.findings) ? aiResult.findings : []),
-      ...inspectionFindings,
-    ].slice(0, 30);
-
-    const finalStatus = "manual_review";
-    const reason = String(aiResult.reason || "").slice(0, 500);
     const verificationFields = {
       user: req.user._id,
       documentType,
@@ -238,53 +275,40 @@ export const submitVerification = async (req, res) => {
       faculty: submitted.faculty,
       level: submitted.level,
       duplicateSubmissionHash,
-      extractedInformation: aiResult,
-      status: finalStatus,
-      aiConfidence: aiResult.confidence,
+      extractedInformation: {},
+      status: "pending",
+      aiConfidence: null,
       rejectionReason: "",
       documentRetainUntil: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
-      qrPayload: decodedQr.status === "decoded" ? decodedQr.data : "",
+      qrPayload: "",
       barcodeInspection: {
-        status: decodedBarcode.status,
-        format: decodedBarcode.format || "",
-        payload: decodedBarcode.status === "decoded" ? decodedBarcode.data : "",
+        status: "not_found",
+        format: "",
+        payload: "",
       },
       qrVerification: {
-        status: decodedQr.status === "decoded" ? qrResult.status : decodedQr.status,
-        officialEndpoint: qrResult.officialEndpoint || "",
-        checkedAt: new Date(),
+        status: "not_found",
+        officialEndpoint: "",
+        checkedAt: null,
       },
       inspection: {
-        ocrStatus: aiResult.extracted && Object.keys(aiResult.extracted).length
-          ? "completed"
-          : process.env.GEMINI_API_KEY ? "failed" : "unavailable",
-        qrStatus: decodedQr.status,
-        officialStatus: qrResult.status === "unavailable" ? "pending" : "not_configured",
-        extracted,
-        comparisons: comparison.comparisons,
-        findings,
-        inspectedAt: new Date(),
+        ocrStatus: "not_run",
+        qrStatus: "not_found",
+        officialStatus: "not_configured",
+        extracted: {},
+        comparisons: {},
+        findings: [],
+        inspectedAt: null,
       },
     };
 
     let verification;
     if (existingVerification) {
-      if (existingVerification.documentPublicId) {
-        try {
-          await cloudinary.uploader.destroy(existingVerification.documentPublicId, {
-            resource_type: "image",
-            type: "authenticated",
-            invalidate: true,
-          });
-        } catch {
-          // The replacement remains the active review record; a cleanup failure is retried by operations.
-        }
-      }
       const previousHistory = existingVerification.history || [];
       verificationFields.history = [
         ...previousHistory,
         {
-          status: "manual_review",
+          status: "pending",
           reason: "Application corrected and resubmitted.",
           reviewedBy: null,
           internalNote: "",
@@ -293,39 +317,128 @@ export const submitVerification = async (req, res) => {
       ];
       verificationFields.reviewedBy = null;
       verificationFields.reviewedAt = null;
-      verification = await Verification.findByIdAndUpdate(
+      verification = await VerificationModel.findByIdAndUpdate(
         existingVerification._id,
         { $set: verificationFields },
         { new: true, runValidators: true },
-      );
+      ).select("+history");
+      if (!verification) throw new Error("The existing verification application could not be updated.");
+      if (existingVerification.documentPublicId) {
+        try {
+          await cloudinaryClient.uploader.destroy(existingVerification.documentPublicId, {
+            resource_type: "image",
+            type: "authenticated",
+            invalidate: true,
+          });
+        } catch {
+          // The replacement remains the active review record; a cleanup failure is retried by operations.
+        }
+      }
     } else {
       verificationFields.history = [{
-        status: "manual_review",
-        reason: reason || "Submitted for administrator review",
+        status: "pending",
+        reason: "Submitted for administrator review",
         at: new Date(),
       }];
-      verification = await Verification.create(verificationFields);
+      verification = await VerificationModel.create(verificationFields);
     }
 
-    await safelyCreateNotification({
+    try {
+      await notifyAdmins({
+        verification,
+        student: req.user,
+        io: req.app.get("io"),
+      });
+    } catch (error) {
+      console.error("Verification administrator notification failed:", error.message);
+    }
+
+    await notifyStudent({
       io: req.app.get("io"),
       recipient: req.user._id,
       type: "verification",
       category: "Platform Update",
       title: "Student verification submitted",
-      message: "Your application is submitted and awaiting administrator review.",
+      message: "Your student ID was submitted successfully and is awaiting administrator review.",
       targetType: "verification",
       targetId: verification._id,
       sourceId: verification._id,
     });
 
+    let aiResult = {
+      decision: "manual_review",
+      confidence: 0,
+      reason: "Supporting inspection is unavailable; administrator review is required.",
+      extracted: {},
+      findings: ["Supporting inspection is unavailable; administrator review is required."],
+    };
+    try {
+      const {
+        aiResult: inspectedAiResult,
+        decodedQr,
+        decodedBarcode,
+        qrResult,
+        findings: inspectionFindings,
+      } = await inspectDocument(req.file, documentType, place.institutionName);
+      aiResult = inspectedAiResult;
+      const extracted = aiResult.extracted && typeof aiResult.extracted === "object"
+        ? aiResult.extracted
+        : {};
+      const comparison = compareVerificationFields({
+        submitted,
+        extracted,
+        institutionName: place.institutionName,
+      });
+      const findings = [
+        ...comparison.findings,
+        ...(Array.isArray(aiResult.findings) ? aiResult.findings : []),
+        ...inspectionFindings,
+      ].slice(0, 30);
+
+      verification.extractedInformation = aiResult;
+      verification.aiConfidence = aiResult.confidence;
+      verification.qrPayload = decodedQr.status === "decoded" ? decodedQr.data : "";
+      verification.barcodeInspection = {
+        status: decodedBarcode.status,
+        format: decodedBarcode.format || "",
+        payload: decodedBarcode.status === "decoded" ? decodedBarcode.data : "",
+      };
+      verification.qrVerification = {
+        status: decodedQr.status === "decoded" ? qrResult.status : decodedQr.status,
+        officialEndpoint: qrResult.officialEndpoint || "",
+        checkedAt: new Date(),
+      };
+      verification.inspection = {
+        ocrStatus: Object.keys(extracted).length
+          ? "completed"
+          : process.env.GEMINI_API_KEY ? "failed" : "unavailable",
+        qrStatus: decodedQr.status,
+        officialStatus: qrResult.status === "unavailable" ? "pending" : "not_configured",
+        extracted,
+        comparisons: comparison.comparisons,
+        findings,
+        inspectedAt: new Date(),
+      };
+      await verification.save();
+    } catch (error) {
+      console.error("Verification supporting inspection failed:", error.message);
+      verification.inspection.findings.push(
+        "Supporting inspection could not be completed; administrator review is required.",
+      );
+      try {
+        await verification.save();
+      } catch (saveError) {
+        console.error("Verification inspection findings could not be saved:", saveError.message);
+      }
+    }
+
     res.status(201).json({
-      message: "Verification processed successfully",
+      message: "Verification application submitted and awaiting administrator review.",
       verification,
       ai: aiResult,
     });
   } catch (error) {
-    console.error("AI verification error:", error);
+    console.error("Student verification submission failed:", error);
 
     res.status(500).json({
       message: "Verification processing failed",
@@ -357,14 +470,11 @@ export const getVerificationStatus = async (req, res) => {
 export const getPendingVerifications = async (req, res) => {
   try {
     const status = String(req.query.status || "pending").trim();
-    const allowedStatus = ["pending", "manual_review", "clarification_required", "approved", "rejected", "revoked", "all"];
+    const allowedStatus = ["pending", "flagged", "manual_review", "clarification_required", "approved", "rejected", "revoked", "all"];
     if (!allowedStatus.includes(status)) {
       return res.status(400).json({ message: "Invalid verification status filter" });
     }
-    const filter = verificationAdminScope(req.user);
-    if (status !== "all") {
-      filter.status = status === "pending" ? { $in: ["pending", "manual_review"] } : status;
-    }
+    const filter = buildVerificationListFilter(status, req.user);
     const verifications = await Verification.find(filter)
       .populate("user", "name username email institution campus")
       .populate("institution", "name shortName")
@@ -387,9 +497,16 @@ export const reviewVerification = async (req, res) => {
   try {
     const { status, rejectionReason, internalNote } = req.body;
 
-    if (!["approved", "rejected", "manual_review", "clarification_required", "revoked"].includes(status)) {
+    if (!verificationReviewStatuses.includes(status)) {
       return res.status(400).json({
         message: "Invalid verification status",
+      });
+    }
+
+    const reason = String(rejectionReason || "").trim().slice(0, 500);
+    if (verificationReviewRequiresReason(status) && !reason) {
+      return res.status(400).json({
+        message: "Provide a reason before flagging or rejecting this application.",
       });
     }
 
@@ -404,56 +521,21 @@ export const reviewVerification = async (req, res) => {
       });
     }
 
-    verification.status = status;
-    verification.reviewedBy = req.user._id;
-    verification.reviewedAt = new Date();
-    if (String(internalNote || "").trim()) {
-      verification.internalNotes.push({
-        note: String(internalNote).trim().slice(0, 2000),
-        createdBy: req.user._id,
-        createdAt: new Date(),
-      });
-    }
-    verification.history.push({
+    const userUpdate = applyVerificationDecision({
+      verification,
       status,
-      reason: status === "rejected" ? String(rejectionReason || "Document rejected").slice(0, 500) : "",
+      reason,
+      internalNote,
       reviewedBy: req.user._id,
-      internalNote: String(internalNote || "").slice(0, 2000),
-      at: new Date(),
     });
 
-    if (status === "rejected" || status === "revoked") {
-      verification.rejectionReason = String(rejectionReason || "Document rejected").slice(0, 500);
-    }
-    if (status === "clarification_required") {
-      verification.rejectionReason = String(rejectionReason || "A clearer document is required").slice(0, 500);
-    }
-    const retentionDays = status === "approved" ? 365 : status === "clarification_required" ? 90 : 180;
-    verification.documentRetainUntil = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000);
-    if (["rejected", "clarification_required", "revoked"].includes(status) &&
-        !String(rejectionReason || "").trim()) {
-      return res.status(400).json({
-        message: "Provide a reason or clarification request before changing this application.",
-      });
-    }
-
     await verification.save();
-
-    if (status === "approved") {
-      await User.findByIdAndUpdate(verification.user, {
-        isVerifiedStudent: true,
-      });
-    }
-
-    if (status === "rejected" || status === "revoked") {
-      await User.findByIdAndUpdate(verification.user, {
-        isVerifiedStudent: false,
-      });
-    }
+    if (userUpdate) await User.findByIdAndUpdate(verification.user, userUpdate);
 
     const studentMessages = {
       approved: "Your student verification has been approved.",
       rejected: `Your verification application was rejected. ${verification.rejectionReason}`,
+      flagged: `Your verification application requires further review. ${verification.rejectionReason}`,
       clarification_required: `More information is required: ${verification.rejectionReason}`,
       revoked: `Your student verification was revoked. ${verification.rejectionReason}`,
       manual_review: "Your student verification application is under administrator review.",
@@ -465,6 +547,8 @@ export const reviewVerification = async (req, res) => {
       category: "Platform Update",
       title: status === "approved"
         ? "Student verification approved"
+        : status === "flagged"
+          ? "Student verification needs further review"
         : status === "rejected"
           ? "Student verification rejected"
           : status === "clarification_required"
@@ -479,7 +563,9 @@ export const reviewVerification = async (req, res) => {
     });
 
     res.json({
-      message: `Verification ${status}`,
+      message: status === "flagged"
+        ? "Verification flagged for further administrator review."
+        : `Verification ${status}`,
       verification,
     });
   } catch (error) {

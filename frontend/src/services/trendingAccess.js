@@ -1,6 +1,1 @@
-export const canRequestTrending = (user, verificationGateLoaded) =>
-  Boolean(
-    user &&
-    verificationGateLoaded &&
-    (user.role === "admin" || user.isVerifiedStudent === true),
-  );
+export const canRequestTrending = (user) => Boolean(user);

@@ -16,6 +16,7 @@ test("notification destinations use the actual resource ID", () => {
     "group",
     "community",
     "verification",
+    "verification_admin",
   ]) {
     assert.deepEqual(
       resolveNotificationDestination({ targetType, targetId }),

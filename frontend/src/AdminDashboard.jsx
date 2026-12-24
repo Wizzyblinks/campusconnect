@@ -52,7 +52,11 @@ const newsCategories = [
 const dateLabel = (value) =>
   value ? new Date(value).toLocaleString() : "Not available";
 
-function AdminDashboard({ onProfile }) {
+function AdminDashboard({
+  onProfile,
+  initialVerificationId = "",
+  onInitialVerificationHandled,
+}) {
   const [section, setSection] = useState("Overview");
   const [authorized, setAuthorized] = useState(false);
   const [checkingAccess, setCheckingAccess] = useState(true);
@@ -232,9 +236,9 @@ function AdminDashboard({ onProfile }) {
     setNotice("");
     setVerificationDetail(null);
     setVerificationDocumentUrl("");
-    setVerificationReason("");
+    setVerificationReason(application.status === "flagged" ? application.rejectionReason || "" : "");
     setVerificationInternalNote("");
-    setVerificationReviewStatus(application.status === "clarification_required" ? "clarification_required" : "approved");
+    setVerificationReviewStatus(application.status === "flagged" ? "flagged" : "approved");
     try {
       const [detailData, documentData] = await Promise.all([
         apiRequest(`/api/verification/admin/${application._id}`),
@@ -250,8 +254,8 @@ function AdminDashboard({ onProfile }) {
   const reviewVerification = async (event) => {
     event.preventDefault();
     if (!verificationDetail?._id) return;
-    if (["rejected", "clarification_required", "revoked"].includes(verificationReviewStatus) && !verificationReason.trim()) {
-      setError("Provide a reason or clarification request.");
+    if (["flagged", "rejected"].includes(verificationReviewStatus) && !verificationReason.trim()) {
+      setError("Provide a reason before flagging or rejecting this application.");
       return;
     }
     setVerificationSaving(true);
@@ -366,6 +370,34 @@ function AdminDashboard({ onProfile }) {
     if (section === "Seller applications") loadSellerApplications();
     if (section === "Student verification") loadVerifications();
   }, [authorized, section, loadNews, loadReports, loadUsers, loadDisputes, loadPayments, loadPayouts, loadSellerApplications, loadModeratedContent, loadVerifications]);
+
+  useEffect(() => {
+    if (!authorized || !initialVerificationId) return undefined;
+    let active = true;
+    setSection("Student verification");
+    setVerificationStatusFilter("all");
+    setVerificationDetail(null);
+    setVerificationDocumentUrl("");
+    setVerificationReviewStatus("approved");
+    setVerificationReason("");
+    setVerificationInternalNote("");
+    setError("");
+    Promise.all([
+      apiRequest(`/api/verification/admin/${encodeURIComponent(initialVerificationId)}`),
+      apiRequest(`/api/verification/admin/${encodeURIComponent(initialVerificationId)}/document`),
+    ]).then(([detailData, documentData]) => {
+      if (!active) return;
+      setVerificationDetail(detailData.verification);
+      setVerificationDocumentUrl(documentData.url || "");
+      setVerificationReviewStatus(detailData.verification.status === "flagged" ? "flagged" : "approved");
+      setVerificationReason(detailData.verification.rejectionReason || "");
+    }).catch((requestError) => {
+      if (active) setError(requestError.message || "Could not securely open this verification application.");
+    }).finally(() => {
+      if (active) onInitialVerificationHandled?.("");
+    });
+    return () => { active = false; };
+  }, [authorized, initialVerificationId, onInitialVerificationHandled]);
 
   useEffect(() => {
     setUserPage(1);
@@ -1082,10 +1114,9 @@ function AdminDashboard({ onProfile }) {
                 Status
                 <select value={verificationStatusFilter} onChange={(event) => setVerificationStatusFilter(event.target.value)} className="mt-1 block min-h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800">
                   <option value="pending">Pending review</option>
-                  <option value="clarification_required">Clarification</option>
+                  <option value="flagged">Flagged for further review</option>
                   <option value="approved">Approved</option>
                   <option value="rejected">Rejected</option>
-                  <option value="revoked">Revoked</option>
                   <option value="all">All statuses</option>
                 </select>
               </label>
@@ -1153,6 +1184,7 @@ function AdminDashboard({ onProfile }) {
                     ["Department", verificationDetail.department || "Not set"],
                     ["Faculty", verificationDetail.faculty || "Not set"],
                     ["Level", verificationDetail.level || "Not set"],
+                    ["Submitted", dateLabel(verificationDetail.createdAt)],
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-xl bg-slate-50 p-3">
                       <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">{label}</p>
@@ -1180,6 +1212,13 @@ function AdminDashboard({ onProfile }) {
                     <p className="mt-2 text-sm text-slate-600">Official: {verificationDetail.inspection?.officialStatus || "not configured"}</p>
                     {verificationDetail.qrVerification?.officialEndpoint && <p className="mt-2 break-all text-xs text-slate-400">{verificationDetail.qrVerification.officialEndpoint}</p>}
                   </div>
+                </div>
+                <div className="rounded-2xl border border-slate-200 p-4">
+                  <h5 className="font-extrabold">Barcode inspection</h5>
+                  <p className="mt-2 text-sm text-slate-600">Status: {verificationDetail.barcodeInspection?.status || "not found"}</p>
+                  {verificationDetail.barcodeInspection?.format && (
+                    <p className="mt-1 text-sm text-slate-600">Format: {verificationDetail.barcodeInspection.format}</p>
+                  )}
                 </div>
 
                 {(verificationDetail.inspection?.findings || []).length > 0 && (
@@ -1210,13 +1249,12 @@ function AdminDashboard({ onProfile }) {
                     <label className="text-sm font-semibold">Decision
                       <select value={verificationReviewStatus} onChange={(event) => setVerificationReviewStatus(event.target.value)} className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3">
                         <option value="approved">Approve</option>
-                        <option value="clarification_required">Request clarification</option>
+                        <option value="flagged">Flag for further review</option>
                         <option value="rejected">Reject</option>
-                        <option value="revoked">Revoke verification</option>
                       </select>
                     </label>
                     <label className="text-sm font-semibold">Student-facing reason
-                      <input value={verificationReason} onChange={(event) => setVerificationReason(event.target.value)} maxLength={500} placeholder="Required for reject, clarification or revoke" className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 px-3" />
+                      <input value={verificationReason} onChange={(event) => setVerificationReason(event.target.value)} maxLength={500} placeholder="Required for flag or reject" className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 px-3" />
                     </label>
                     <label className="sm:col-span-2 text-sm font-semibold">Private administrator note
                       <textarea value={verificationInternalNote} onChange={(event) => setVerificationInternalNote(event.target.value)} maxLength={2000} rows={3} placeholder="Internal findings or follow-up actions" className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-3" />

@@ -231,7 +231,6 @@ function SellerApplicationDialog({
 
 function App() {
   const [user, setUser] = useState(getSavedUser);
-  const [verificationGateLoaded, setVerificationGateLoaded] = useState(false);
   const [pendingTermsUser, setPendingTermsUser] = useState(getSavedPendingTermsUser);
   const [authNotice, setAuthNotice] = useState("");
   const [theme, setTheme] = useState(getThemePreference);
@@ -295,6 +294,7 @@ function App() {
   const [unreadMessages, setUnreadMessages] = useState(0);
   const [messageSocket, setMessageSocket] = useState(null);
   const [notificationConversationId, setNotificationConversationId] = useState("");
+  const [adminVerificationTargetId, setAdminVerificationTargetId] = useState("");
   const [campusNews, setCampusNews] = useState([]);
   const [campusNewsLoading, setCampusNewsLoading] = useState(false);
   const [campusNewsError, setCampusNewsError] = useState("");
@@ -347,16 +347,8 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (!user) {
-      setVerificationGateLoaded(false);
-      return undefined;
-    }
-    if (user.role === "admin") {
-      setVerificationGateLoaded(true);
-      return undefined;
-    }
+    if (!user || user.role === "admin") return undefined;
     let active = true;
-    setVerificationGateLoaded(false);
     apiRequest("/api/verification/status")
       .then((data) => {
         if (!active) return;
@@ -367,27 +359,12 @@ function App() {
           localStorage.setItem("user", JSON.stringify(nextUser));
           setUser(nextUser);
         }
-        setVerificationGateLoaded(true);
       })
-      .catch(() => {
-        if (active) setVerificationGateLoaded(true);
+      .catch((error) => {
+        if (active) console.warn("Could not refresh student verification status:", error.message);
       });
     return () => { active = false; };
   }, [user]);
-
-  useEffect(() => {
-    if (!user || user.role === "admin" || !verificationGateLoaded || user.isVerifiedStudent) return;
-    const essentialPages = new Set([
-      "Student Verification",
-      "Profile",
-      "Settings",
-      "Messages",
-      "Marketplace",
-    ]);
-    if (!essentialPages.has(activePage)) {
-      setActivePage("Student Verification");
-    }
-  }, [user, verificationGateLoaded, user?.isVerifiedStudent, activePage]);
 
   useEffect(() => {
     if (!user || activePage !== "Campus News") return undefined;
@@ -490,6 +467,7 @@ function App() {
       setNotificationsError("");
       setUnreadMessages(0);
       setNotificationConversationId("");
+      setAdminVerificationTargetId("");
     };
 
     window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
@@ -655,7 +633,7 @@ function App() {
   }, [user, postsReload, feedSeed]);
 
   useEffect(() => {
-    if (!canRequestTrending(user, verificationGateLoaded)) {
+    if (!canRequestTrending(user)) {
       setTrending({ posts: [], hashtags: [] });
       setTrendingError("");
       setTrendingLoading(false);
@@ -676,7 +654,7 @@ function App() {
         if (!cancelled) setTrendingLoading(false);
       });
     return () => { cancelled = true; };
-  }, [activePage, user, postsReload, verificationGateLoaded]);
+  }, [activePage, user, postsReload]);
 
   useEffect(() => {
     if (!user) return;
@@ -1272,6 +1250,7 @@ function App() {
     setUnreadNotifications(0);
     setUnreadMessages(0);
     setNotificationConversationId("");
+    setAdminVerificationTargetId("");
   }
 
   function handleLogout() {
@@ -2084,9 +2063,16 @@ function App() {
         setSelectedNotification(notification);
         return;
       }
+      if (destination.type === "verification_admin") {
+        if (user?.role !== "admin") {
+          throw new Error("Administrator access is required to review this application.");
+        }
+        setAdminVerificationTargetId(destination.id);
+        setActivePage("Admin Dashboard");
+        return;
+      }
       if (destination.type === "verification") {
         setActivePage("Student Verification");
-        setVerificationGateLoaded(true);
         return;
       }
       if (destination.type === "news") {
@@ -2742,7 +2728,11 @@ function App() {
           )}
 
           {activePage === "Admin Dashboard" && (
-            <AdminDashboard onProfile={openUserProfile} />
+            <AdminDashboard
+              onProfile={openUserProfile}
+              initialVerificationId={adminVerificationTargetId}
+              onInitialVerificationHandled={setAdminVerificationTargetId}
+            />
           )}
 
           {activePage === "Discover Students" && (

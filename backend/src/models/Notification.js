@@ -63,6 +63,7 @@ const notificationSchema = new mongoose.Schema(
         "group",
         "community",
         "verification",
+        "verification_admin",
       ],
       required: true,
     },

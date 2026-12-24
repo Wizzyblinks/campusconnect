@@ -20,6 +20,7 @@ export function resolveNotificationDestination(notification) {
     case "group":
     case "community":
     case "verification":
+    case "verification_admin":
       return { type: notification.targetType, id: String(targetId) };
     case "user": {
       if (notification.type === "follow_request") {

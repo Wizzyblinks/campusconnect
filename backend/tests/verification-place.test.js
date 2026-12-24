@@ -6,7 +6,11 @@ import {
   VerificationPlaceError,
 } from "../src/services/verificationPlace.js";
 import Verification from "../src/models/Verification.js";
-import { verificationAdminScope } from "../src/controllers/verificationController.js";
+import {
+  buildVerificationListFilter,
+  verificationAdminScope,
+  verificationMatchesAdminScope,
+} from "../src/controllers/verificationController.js";
 
 const institutionId = new mongoose.Types.ObjectId();
 const mainCampusId = new mongoose.Types.ObjectId();
@@ -99,4 +103,30 @@ test("admin review scope includes custom campus and institution applications", (
   assert.equal(String(campusAdminScope.$or[0].campus), String(mainCampusId));
   assert.equal(campusAdminScope.$or[1].campus, null);
   assert.equal(campusAdminScope.$or[2].institution, null);
+});
+
+test("pending and flagged applications appear in the matching administrator queue", () => {
+  const admin = { institution: institutionId, campus: mainCampusId };
+  const pendingFilter = buildVerificationListFilter("pending", admin);
+  const flaggedFilter = buildVerificationListFilter("flagged", admin);
+  const allFilter = buildVerificationListFilter("all", admin);
+
+  assert.deepEqual(pendingFilter.status.$in, ["pending", "manual_review", "clarification_required"]);
+  assert.equal(flaggedFilter.status, "flagged");
+  assert.equal(Object.hasOwn(allFilter, "status"), false);
+});
+
+test("private verification review scope allows the assigned campus only", () => {
+  const admin = { institution: institutionId, campus: mainCampusId };
+  const application = {
+    institution: institutionId,
+    campus: mainCampusId,
+    institutionName: "Ritman University",
+    campusName: "Main Campus",
+  };
+  assert.equal(verificationMatchesAdminScope(application, admin), true);
+  assert.equal(verificationMatchesAdminScope({
+    ...application,
+    campus: new mongoose.Types.ObjectId(),
+  }, admin), false);
 });

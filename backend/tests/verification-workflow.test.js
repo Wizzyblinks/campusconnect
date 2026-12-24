@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import mongoose from "mongoose";
+import protect, { authenticate, requireTermsAcceptance } from "../src/middleware/authMiddleware.js";
+import adminOnly from "../src/middleware/adminMiddleware.js";
+import { CURRENT_TERMS_VERSION } from "../src/config/terms.js";
 import { validateVerificationImage } from "../src/services/documentFileValidation.js";
 import { canResubmitVerification, compareVerificationFields } from "../src/controllers/verificationController.js";
-import { requireStudentVerification } from "../src/middleware/authMiddleware.js";
 
 const createResponse = () => ({
   statusCode: 200,
@@ -64,38 +65,37 @@ test("only rejected, clarification and revoked applications may resubmit", () =>
   assert.equal(canResubmitVerification("approved"), false);
 });
 
-test("verification gate blocks protected content while preserving essential routes", () => {
-  const user = {
-    _id: new mongoose.Types.ObjectId(),
-    role: "student",
-    isVerifiedStudent: false,
-  };
-  const blocked = createResponse();
-  requireStudentVerification({ user, originalUrl: "/api/posts" }, blocked, () => {});
-  assert.equal(blocked.statusCode, 403);
-  assert.equal(blocked.body.code, "STUDENT_VERIFICATION_REQUIRED");
+test("pending and flagged students pass feature protection after accepting current Terms", () => {
+  assert.deepEqual(protect, [authenticate, requireTermsAcceptance]);
 
-  const essential = createResponse();
-  let continued = false;
-  requireStudentVerification({ user, originalUrl: "/api/verification/status" }, essential, () => { continued = true; });
-  assert.equal(continued, true);
+  for (const verificationStatus of ["pending", "flagged"]) {
+    let continued = false;
+    const response = createResponse();
+    requireTermsAcceptance({
+      user: {
+        role: "student",
+        isVerifiedStudent: false,
+        verificationStatus,
+        termsAcceptances: [{
+          version: CURRENT_TERMS_VERSION,
+          acceptedAt: new Date(),
+        }],
+      },
+    }, response, () => { continued = true; });
+    assert.equal(continued, true, `${verificationStatus} users retain platform access`);
+  }
+});
 
-  const trending = createResponse();
-  continued = false;
-  requireStudentVerification({ user, originalUrl: "/api/search/trending" }, trending, () => { continued = true; });
-  assert.equal(trending.statusCode, 403);
-  assert.equal(trending.body.code, "STUDENT_VERIFICATION_REQUIRED");
+test("terms and admin authorization remain enforced", () => {
+  const missingTerms = createResponse();
+  requireTermsAcceptance({ user: { termsAcceptances: [] } }, missingTerms, () => {});
+  assert.equal(missingTerms.statusCode, 428);
 
-  const verifiedTrending = createResponse();
-  continued = false;
-  requireStudentVerification({
-    user: { ...user, isVerifiedStudent: true },
-    originalUrl: "/api/search/trending",
-  }, verifiedTrending, () => { continued = true; });
-  assert.equal(continued, true);
+  const studentResponse = createResponse();
+  adminOnly({ user: { role: "student" } }, studentResponse, () => {});
+  assert.equal(studentResponse.statusCode, 403);
 
-  const sellerApplication = createResponse();
-  continued = false;
-  requireStudentVerification({ user, originalUrl: "/api/marketplace/seller-application" }, sellerApplication, () => { continued = true; });
-  assert.equal(continued, true);
+  let adminContinued = false;
+  adminOnly({ user: { role: "admin" } }, createResponse(), () => { adminContinued = true; });
+  assert.equal(adminContinued, true);
 });

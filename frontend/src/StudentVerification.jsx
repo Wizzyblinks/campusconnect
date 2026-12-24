@@ -35,6 +35,7 @@ const emptyForm = {
 const statusCopy = {
   pending: ["Pending review", "Your application is waiting in the verification queue.", "amber"],
   manual_review: ["Under review", "An administrator is reviewing your application.", "amber"],
+  flagged: ["Further review required", "An administrator is investigating your application. Your Campus Connect access is unaffected.", "amber"],
   clarification_required: ["Clarification needed", "Please correct the requested information and resubmit.", "rose"],
   rejected: ["Not approved", "Your application was not approved. Review the feedback and make a correction.", "rose"],
   approved: ["Verified", "Your student identity is verified.", "emerald"],
@@ -176,7 +177,7 @@ export default function StudentVerification({ user, onSupport }) {
       setFile(null);
       setPreview("");
       if (fileInput.current) fileInput.current.value = "";
-      setNotice("Your verification application was submitted successfully.");
+      setNotice("Your student ID was submitted successfully and is awaiting administrator review.");
     } catch (requestError) {
       setError(requestError.message || "Could not submit verification.");
     } finally {

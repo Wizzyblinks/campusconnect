@@ -207,7 +207,7 @@ const verificationSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["pending", "approved", "rejected", "manual_review", "clarification_required", "revoked"],
+      enum: ["pending", "approved", "flagged", "rejected", "manual_review", "clarification_required", "revoked"],
       default: "pending",
     },
 
