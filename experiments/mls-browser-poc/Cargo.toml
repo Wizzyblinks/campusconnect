@@ -1,0 +1,15 @@
+[package]
+name = "mls-browser-poc"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mls-rs = { version = "=0.58.2", default-features = false, features = ["rfc_compliant", "std"] }
+mls-rs-crypto-webcrypto = "=0.16.0"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+js-sys = "0.3"
+

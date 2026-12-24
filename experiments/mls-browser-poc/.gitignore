@@ -1,0 +1,5 @@
+node_modules/
+target/
+pkg/
+test-results/
+playwright-report/

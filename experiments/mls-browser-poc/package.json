@@ -1,0 +1,19 @@
+{
+  "name": "campus-connect-mls-browser-poc",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": "24.12.0"
+  },
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1",
+    "test:e2e": "playwright test",
+    "test:e2e:install": "playwright install chromium firefox"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "vite": "8.3.0"
+  }
+}

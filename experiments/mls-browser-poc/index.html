@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Campus Connect MLS browser experiment</title>
+  </head>
+  <body>
+    <main>
+      <h1>Browser MLS experiment</h1>
+      <p class="notice">Test identities and dummy text only. This is not production messaging.</p>
+      <p>Client: <code id="identity"></code></p>
+      <p id="status" role="status">Starting isolated MLS client…</p>
+      <p>MLS signing public-key fingerprint: <code id="fingerprint">pending</code></p>
+      <p>Group epoch: <code id="epoch">not joined</code></p>
+      <button id="create-group" disabled>Create MLS group</button>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
