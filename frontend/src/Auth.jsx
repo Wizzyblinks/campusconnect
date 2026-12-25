@@ -916,16 +916,7 @@ function Auth({ onLogin, notice = "" }) {
             >
               Continue with Google
             </button>
-            <p role="status" className="mt-2 text-xs leading-5 text-amber-800">
-              Google sign-in is not configured for this deployment. Configure the same Google OAuth Web client ID as
-              {" "}VITE_GOOGLE_CLIENT_ID in the frontend build and GOOGLE_CLIENT_ID in the backend environment.
-            </p>
           </div>
-        )}
-        {googleSdkStatus === "failed" && (
-          <p role="alert" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            Google sign-in could not load. Check access to accounts.google.com and reload the page.
-          </p>
         )}
         <div className="mb-4 flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">
           <span className="h-px flex-1 bg-slate-200" />
