@@ -82,8 +82,7 @@ test("directory serialization exposes all imported and custom institutions with 
 
   const response = serializeInstitutionDirectory(records);
   assert.equal(response.institutions.length, 356);
-  assert.equal(response.directory.availableNucCount, NUC_UNIVERSITY_COUNT);
-  assert.equal(response.directory.complete, true);
+  assert.equal(response.institutions.filter((item) => item.nucId).length, NUC_UNIVERSITY_COUNT);
   assert.deepEqual(
     response.institutions.at(-1).campuses.map((campus) => campus.name),
     ["Custom Campus"],
@@ -94,8 +93,50 @@ test("directory serialization exposes all imported and custom institutions with 
     _id: "duplicate-mongo-id",
   };
   const incompleteResponse = serializeInstitutionDirectory([...records, duplicateNucRecord]);
-  assert.equal(incompleteResponse.directory.availableNucCount, NUC_UNIVERSITY_COUNT);
-  assert.equal(incompleteResponse.directory.complete, true);
+  assert.equal(
+    new Set(incompleteResponse.institutions.map((item) => item.nucId).filter(Boolean)).size,
+    NUC_UNIVERSITY_COUNT,
+  );
+});
+
+test("the registration directory supplies Main Campus when universities have not been seeded", () => {
+  const response = serializeInstitutionDirectory([]);
+  assert.equal(response.institutions.length, NUC_UNIVERSITY_COUNT);
+  assert.equal(new Set(response.institutions.map((item) => item.nucId)).size, NUC_UNIVERSITY_COUNT);
+  assert.ok(response.institutions.every((item) => (
+    item.campuses.some((campus) => campus.name === "Main Campus")
+  )));
+  assert.deepEqual(
+    response.institutions.reduce((counts, institution) => {
+      counts[institution.type] += 1;
+      return counts;
+    }, { federal: 0, state: 0, private: 0 }),
+    { federal: 79, state: 69, private: 207 },
+  );
+});
+
+test("registration directory maps Ritman to its existing IDs and preserves all active campuses", () => {
+  const existing = {
+    _id: "existing-ritman-id",
+    name: "Ritman University",
+    shortName: "Ritman",
+    state: "Akwa Ibom",
+    type: "private",
+    campuses: [
+      { _id: "ritman-main-id", name: "Main Campus", active: true },
+      { _id: "ritman-custom-id", name: "Custom Campus", active: true },
+      { _id: "ritman-inactive-id", name: "Inactive Campus", active: false },
+    ],
+  };
+  const response = serializeInstitutionDirectory([existing]);
+  const ritmanEntry = response.institutions.find((item) => item.nucId === ritman.nucId);
+
+  assert.equal(ritmanEntry._id, existing._id);
+  assert.deepEqual(
+    ritmanEntry.campuses.map((campus) => campus._id),
+    ["ritman-main-id", "ritman-custom-id"],
+  );
+  assert.equal(response.institutions.filter((item) => item._id === existing._id).length, 1);
 });
 
 test("directory validation rejects duplicate identities and incomplete records", () => {

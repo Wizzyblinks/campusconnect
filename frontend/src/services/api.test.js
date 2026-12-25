@@ -139,7 +139,28 @@ test("invalid login credentials do not expire an existing saved session", async 
   });
 });
 
-test("public institution pages remain public when pagination query parameters are present", async () => {
+test("Google onboarding errors preserve their code and verified profile for signup completion", async () => {
+  await withBrowserStorage({}, async () => {
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({
+        code: "GOOGLE_ONBOARDING_REQUIRED",
+        message: "Choose your university and Main Campus.",
+        onboarding: { email: "student@example.test", name: "Student User" },
+      }),
+    });
+    await assert.rejects(
+      apiRequest("/api/auth/google", { method: "POST", body: "{}" }),
+      (error) => (
+        error.code === "GOOGLE_ONBOARDING_REQUIRED" &&
+        error.details.onboarding.email === "student@example.test"
+      ),
+    );
+  });
+});
+
+test("institution directory requests remain public", async () => {
   const token = makeToken(Math.floor(Date.now() / 1000) - 60);
   await withBrowserStorage({ token, user: JSON.stringify({ id: "user-1" }) }, async ({ storage, events }) => {
     globalThis.fetch = async (_url, options) => {
@@ -150,9 +171,27 @@ test("public institution pages remain public when pagination query parameters ar
         text: async () => JSON.stringify({ institutions: [] }),
       };
     };
-    await apiRequest("/api/institutions?page=2");
+    await apiRequest("/api/institutions");
     assert.equal(storage.get("token"), token);
     assert.deepEqual(events, []);
+  });
+});
+
+test("API request timeout overrides are not forwarded as fetch options", async () => {
+  await withBrowserStorage({}, async () => {
+    globalThis.fetch = async (_url, options) => {
+      assert.equal(options.timeoutMs, undefined);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true }),
+      };
+    };
+    const response = await apiRequest("/api/institutions", {
+      method: "GET",
+      timeoutMs: 1_000,
+    });
+    assert.deepEqual(response, { ok: true });
   });
 });
 

@@ -56,10 +56,12 @@ export function expireSession(token) {
 }
 
 export class ApiRequestError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, code = "", details = {}) {
     super(message);
     this.name = "ApiRequestError";
     this.status = status;
+    this.code = code;
+    this.details = details;
   }
 }
 
@@ -73,6 +75,7 @@ export function getFriendlyErrorMessage(error, fallback = SERVER_ERROR) {
 }
 
 export async function apiRequest(endpoint, options = {}) {
+  const { timeoutMs = 30_000, ...requestOptions } = options;
   const baseUrl = API_URL.replace(/\/+$/, "");
   const path = endpoint.startsWith("/") ? endpoint : "/" + endpoint;
   const url = baseUrl + path;
@@ -87,19 +90,19 @@ export async function apiRequest(endpoint, options = {}) {
     );
   }
 
-  const isFormData = options.body instanceof FormData;
+  const isFormData = requestOptions.body instanceof FormData;
 
   const headers = {
-    ...(!isFormData && options.body
+    ...(!isFormData && requestOptions.body
       ? { "Content-Type": "application/json" }
       : {}),
     ...(token && !publicRequest ? { Authorization: "Bearer " + token } : {}),
-    ...options.headers,
+    ...requestOptions.headers,
   };
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30_000);
-  const externalSignal = options.signal;
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const externalSignal = requestOptions.signal;
   const forwardAbort = () => controller.abort();
   if (externalSignal?.aborted) controller.abort();
   else externalSignal?.addEventListener("abort", forwardAbort, { once: true });
@@ -107,7 +110,7 @@ export async function apiRequest(endpoint, options = {}) {
   let response;
   try {
     response = await fetch(url, {
-      ...options,
+      ...requestOptions,
       headers,
       signal: controller.signal,
     });
@@ -157,6 +160,8 @@ export async function apiRequest(endpoint, options = {}) {
     throw new ApiRequestError(
       getResponseMessage(response.status, data.message, path),
       response.status,
+      typeof data.code === "string" ? data.code : "",
+      data,
     );
   }
 

@@ -26,6 +26,49 @@ import {
   normalizeDisplayName,
 } from "../services/usernames.js";
 import { CURRENT_TERMS_VERSION } from "../config/terms.js";
+import {
+  InstitutionSelectionError,
+  resolveRegistrationInstitutionSelection,
+} from "../services/registrationInstitution.js";
+
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const findNucInstitutionCandidates = (university) => {
+  const aliases = [university.name, ...(university.legacyNames || [])]
+    .map((name) => new RegExp(`^${escapeRegex(name.trim())}$`, "i"));
+  return Institution.find({
+    $or: [
+      { nucId: String(university.nucId) },
+      ...aliases.flatMap((alias) => [
+        { name: alias },
+        { shortName: alias },
+      ]),
+    ],
+  }).limit(2);
+};
+
+const resolveInstitutionSelection = (institution, campus) =>
+  resolveRegistrationInstitutionSelection({
+    institutionId: institution,
+    campusId: campus,
+    findInstitutionById: (id) => Institution.findById(id),
+    findNucCandidates: findNucInstitutionCandidates,
+    createNucInstitution: (university) => Institution.findOneAndUpdate(
+      { nucId: String(university.nucId) },
+      {
+        $setOnInsert: {
+          name: university.name,
+          state: university.state,
+          type: university.type,
+          active: true,
+          nucId: String(university.nucId),
+          campuses: [{ name: "Main Campus", active: true }],
+        },
+      },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    ),
+    saveInstitution: (institutionDocument) => institutionDocument.save(),
+  });
 
 const buildOtpFailurePayload = (otpToken) => {
   if (!otpToken) {
@@ -42,102 +85,145 @@ const buildOtpFailurePayload = (otpToken) => {
 };
 
 export const googleAuth = async (req, res) => {
-    try {
-      const { credential, institution, campus } = req.body;
-      if (!credential) {
-        return res.status(400).json({ message: "Google credential is required" });
-      }
-      if (!process.env.GOOGLE_CLIENT_ID) {
-        return res.status(503).json({ message: "Google sign-in is not configured" });
-      }
+  try {
+    const { credential, institution, campus, name } = req.body || {};
+    if (!credential) {
+      return res.status(400).json({ message: "Google credential is required" });
+    }
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    if (!clientId) {
+      return res.status(503).json({
+        code: "GOOGLE_AUTH_NOT_CONFIGURED",
+        message: "Google sign-in is not configured for this deployment.",
+      });
+    }
 
-      const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+    let payload;
+    try {
+      const client = new OAuth2Client(clientId);
       const ticket = await client.verifyIdToken({
         idToken: credential,
-        audience: process.env.GOOGLE_CLIENT_ID,
+        audience: clientId,
       });
-      const payload = ticket.getPayload();
-      if (!payload?.sub || !payload?.email || payload.email_verified !== true) {
-        return res.status(401).json({ message: "Google account verification failed" });
-      }
+      payload = ticket.getPayload();
+    } catch {
+      return res.status(401).json({ message: "Google sign-in was invalid or expired." });
+    }
+    if (!payload?.sub || !payload?.email || payload.email_verified !== true) {
+      return res.status(401).json({ message: "Google account verification failed." });
+    }
 
-      const normalizedEmail = normalizeEmail(payload.email);
-      let user = await User.findOne({ email: normalizedEmail });
+    const normalizedEmail = normalizeEmail(payload.email);
+    const linkedUser = await User.findOne({ googleId: payload.sub }).select("+googleId");
+    const emailUser = await User.findOne({ email: normalizedEmail }).select("+googleId");
+    if (linkedUser && emailUser && String(linkedUser._id) !== String(emailUser._id)) {
+      return res.status(409).json({
+        message: "This Google account and email belong to different Campus Connect accounts. Contact support.",
+      });
+    }
+    let user = linkedUser || emailUser;
+    if (user?.googleId && user.googleId !== payload.sub) {
+      return res.status(409).json({
+        message: "This email is already linked to a different Google account.",
+      });
+    }
 
-      if (user) {
-        if (user.googleId && user.googleId !== payload.sub) {
-          return res.status(409).json({ message: "This Google account is linked to another user" });
-        }
-        if (!user.googleId) {
-          user.googleId = payload.sub;
-          user.authProviders = Array.from(new Set([...(user.authProviders || []), "google", "password"]));
-          user.emailVerified = true;
-          await user.save();
-        }
-      } else {
-        if (!institution || !campus) {
-          return res.status(400).json({
-            code: "GOOGLE_ONBOARDING_REQUIRED",
-            message: "Institution and campus are required",
-          });
-        }
-        const institutionDoc = await Institution.findById(institution);
-        if (!institutionDoc) {
-          return res.status(404).json({ message: "Institution not found" });
-        }
-        if (!institutionDoc.campuses.some((item) => item._id.toString() === String(campus))) {
-          return res.status(400).json({ message: "Campus does not belong to this institution" });
-        }
-        const displayName = normalizeDisplayName(payload.name || payload.email.split("@")[0]);
-        if (!isValidDisplayName(displayName)) {
-          return res.status(400).json({ message: "Choose a valid display name to continue" });
-        }
-        const username = await createUniqueUsername(User, displayName);
-        user = await User.create({
-          name: displayName,
-          username,
+    if (!user && (!institution || !campus)) {
+      const suggestedName = normalizeDisplayName(payload.name || payload.email.split("@")[0]);
+      return res.status(409).json({
+        code: "GOOGLE_ONBOARDING_REQUIRED",
+        message: "Choose your university and Main Campus to finish creating your account.",
+        onboarding: {
           email: normalizedEmail,
-          institution,
-          campus,
-          googleId: payload.sub,
-          authProviders: ["google"],
-          emailVerified: true,
-          emailVerifiedAt: new Date(),
-          tokenVersion: 0,
-        });
-      }
-
-      if (user.isRestricted) {
-        return res.status(403).json({ message: "Account restricted" });
-      }
-
-      const token = jwt.sign(
-        { id: user._id, tokenVersion: user.tokenVersion || 0 },
-        process.env.JWT_SECRET,
-        { expiresIn: "7d" },
-      );
-
-      return res.status(200).json({
-        message: "Google authentication successful",
-        token,
-        user: {
-          id: user._id,
-          name: user.name,
-          username: user.username,
-          email: user.email,
-          institution: user.institution,
-          campus: user.campus,
-          role: user.role,
-          isVerifiedStudent: Boolean(user.isVerifiedStudent),
-          authProviders: user.authProviders,
+          name: isValidDisplayName(suggestedName) ? suggestedName : "",
         },
       });
-    } catch (error) {
-      if (error?.message?.includes("Invalid token")) {
-        return res.status(401).json({ message: "Google sign-in was invalid or expired" });
-      }
-      return res.status(500).json({ message: "Google authentication failed" });
     }
+
+    if (user && !user.googleId) {
+      user.googleId = payload.sub;
+      user.authProviders = Array.from(new Set([
+        ...(user.authProviders || []),
+        ...(user.password ? ["password"] : []),
+        "google",
+      ]));
+      user.emailVerified = true;
+      user.emailVerifiedAt = user.emailVerifiedAt || new Date();
+      await user.save();
+    } else if (!user) {
+      const displayName = normalizeDisplayName(name || payload.name || payload.email.split("@")[0]);
+      if (!isValidDisplayName(displayName)) {
+        return res.status(400).json({
+          message: "Enter a valid name to finish creating your Google account.",
+        });
+      }
+      const selectedPlace = await resolveInstitutionSelection(institution, campus);
+      const username = await createUniqueUsername(User, displayName);
+      user = await User.create({
+        name: displayName,
+        username,
+        email: normalizedEmail,
+        institution: selectedPlace.institution,
+        campus: selectedPlace.campus,
+        googleId: payload.sub,
+        authProviders: ["google"],
+        emailVerified: true,
+        emailVerifiedAt: new Date(),
+        tokenVersion: 0,
+      });
+    }
+
+    if (user.isRestricted) {
+      return res.status(403).json({ message: "Account restricted." });
+    }
+
+    const token = jwt.sign(
+      { id: user._id, tokenVersion: user.tokenVersion || 0 },
+      process.env.JWT_SECRET,
+      { expiresIn: "7d" },
+    );
+    const institutionDocument = user.institution
+      ? await Institution.findById(user.institution)
+      : null;
+    const campusDocument = institutionDocument?.campuses.id(user.campus);
+
+    return res.status(200).json({
+      message: "Google authentication successful",
+      token,
+      user: {
+        id: user._id,
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        institution: institutionDocument
+          ? {
+              _id: institutionDocument._id,
+              name: institutionDocument.name,
+              shortName: institutionDocument.shortName,
+            }
+          : null,
+        campus: campusDocument
+          ? { _id: campusDocument._id, name: campusDocument.name }
+          : null,
+        role: user.role,
+        isVerifiedStudent: Boolean(user.isVerifiedStudent),
+        emailVerified: user.emailVerified,
+        termsAcceptances: user.termsAcceptances || [],
+        requiredTermsVersion: CURRENT_TERMS_VERSION,
+        authProviders: user.authProviders,
+      },
+    });
+  } catch (error) {
+    if (error instanceof InstitutionSelectionError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        message: "This Google account or email is already linked to a Campus Connect account.",
+      });
+    }
+    return res.status(500).json({ message: "Google authentication failed." });
+  }
 };
 
 const sendVerificationOtp = async ({ user, purpose }) => {
@@ -185,23 +271,7 @@ export const register = async (req, res) => {
       });
     }
 
-    const institutionDoc = await Institution.findById(institution);
-
-    if (!institutionDoc) {
-      return res.status(404).json({
-        message: "Institution not found",
-      });
-    }
-
-    const campusExists = institutionDoc.campuses.some(
-      (item) => item._id.toString() === campus,
-    );
-
-    if (!campusExists) {
-      return res.status(400).json({
-        message: "Campus does not belong to this institution",
-      });
-    }
+    const selectedPlace = await resolveInstitutionSelection(institution, campus);
 
     if (String(password).length < 8) {
       return res.status(400).json({
@@ -217,8 +287,8 @@ export const register = async (req, res) => {
       username,
       email: normalizedEmail,
       password: hashedPassword,
-      institution,
-      campus,
+      institution: selectedPlace.institution,
+      campus: selectedPlace.campus,
       emailVerified: false,
       authProviders: ["password"],
       tokenVersion: 0,
@@ -249,6 +319,9 @@ export const register = async (req, res) => {
       },
     });
   } catch (error) {
+    if (error instanceof InstitutionSelectionError) {
+      return res.status(error.status).json({ message: error.message });
+    }
     return res.status(500).json({
       message: "Registration failed",
     });

@@ -51,11 +51,9 @@ export const getInstitutions = async (req, res) => {
       .sort({ name: 1 });
 
     res.json(serializeInstitutionDirectory(institutions));
-  } catch (error) {
-    res.status(500).json({
-      message: "Failed to fetch institutions",
-      error: error.message,
-    });
+  } catch {
+    console.warn("Institution database unavailable; serving bundled university directory.");
+    res.json(serializeInstitutionDirectory([]));
   }
 };
 

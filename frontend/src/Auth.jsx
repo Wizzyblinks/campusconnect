@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LogIn, UserPlus, School, ArrowLeft, Eye, EyeOff } from "lucide-react";
 import { apiRequest } from "./services/api.js";
 import { normalizeDisplayName, validateDisplayName } from "./services/userIdentity.js";
@@ -25,10 +25,9 @@ function Auth({ onLogin, notice = "" }) {
   const [institutions, setInstitutions] = useState([]);
   const [institutionSearch, setInstitutionSearch] = useState("");
   const [institutionDropdownOpen, setInstitutionDropdownOpen] = useState(false);
-  const [activeInstitutionIndex, setActiveInstitutionIndex] = useState(0);
+  const [activeInstitutionIndex, setActiveInstitutionIndex] = useState(-1);
   const [loadingInstitutions, setLoadingInstitutions] = useState(false);
-  const [institutionLoadError, setInstitutionLoadError] = useState("");
-  const [institutionLoadAttempt, setInstitutionLoadAttempt] = useState(0);
+  const [institutionDirectoryFallback, setInstitutionDirectoryFallback] = useState(false);
   const [loading, setLoading] = useState(false);
   const [resendingType, setResendingType] = useState("");
   const [showLoginPassword, setShowLoginPassword] = useState(false);
@@ -36,6 +35,12 @@ function Auth({ onLogin, notice = "" }) {
   const [successMessage, setSuccessMessage] = useState("");
   const resendInFlight = useRef(false);
   const googleButtonRef = useRef(null);
+  const googleContextRef = useRef(null);
+  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
+  const [googleSdkStatus, setGoogleSdkStatus] = useState(
+    googleClientId ? "loading" : "unconfigured",
+  );
+  const [pendingGoogleCredential, setPendingGoogleCredential] = useState("");
   const [verificationEmail, setVerificationEmail] = useState("");
   const [resetEmail, setResetEmail] = useState("");
   const [otpCode, setOtpCode] = useState("");
@@ -43,6 +48,7 @@ function Auth({ onLogin, notice = "" }) {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [resendSeconds, setResendSeconds] = useState(0);
+  googleContextRef.current = { mode, form, onLogin };
 
   useEffect(() => {
     if (mode !== "register") return;
@@ -51,27 +57,16 @@ function Auth({ onLogin, notice = "" }) {
 
     async function fetchInstitutions() {
       setLoadingInstitutions(true);
-      setInstitutionLoadError("");
-      setInstitutions([]);
+      setInstitutionDirectoryFallback(false);
       setInstitutionSearch("");
       setInstitutionDropdownOpen(false);
       setForm((previous) => ({ ...previous, institution: "", campus: "" }));
 
-      try {
-        const directory = await loadInstitutionDirectory(apiRequest);
-        if (!cancelled) {
-          setInstitutions(directory);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setInstitutionLoadError(
-            `Could not load the university directory: ${err.message || "Please try again."}`,
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingInstitutions(false);
-        }
+      const directory = await loadInstitutionDirectory(apiRequest);
+      if (!cancelled) {
+        setInstitutions(directory.institutions);
+        setInstitutionDirectoryFallback(directory.usedFallback);
+        setLoadingInstitutions(false);
       }
     }
 
@@ -80,7 +75,7 @@ function Auth({ onLogin, notice = "" }) {
     return () => {
       cancelled = true;
     };
-  }, [mode, institutionLoadAttempt]);
+  }, [mode]);
 
   useEffect(() => {
     if (resendSeconds <= 0) return undefined;
@@ -92,89 +87,152 @@ function Auth({ onLogin, notice = "" }) {
     return () => clearInterval(timer);
   }, [resendSeconds]);
 
-  useEffect(() => {
-    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-    if (!clientId || !googleButtonRef.current) return undefined;
+  const authenticateWithGoogle = useCallback(async (credential, values) => {
+    const formValues = values || googleContextRef.current?.form || defaultForm;
+    setError("");
+    setLoading(true);
+    try {
+      const data = await apiRequest("/api/auth/google", {
+        method: "POST",
+        body: JSON.stringify({
+          credential,
+          name: formValues.name || undefined,
+          institution: formValues.institution || undefined,
+          campus: formValues.campus || undefined,
+        }),
+      });
+      if (!data.token || !data.user) {
+        throw new Error("The server did not return a valid sign-in session.");
+      }
+      setPendingGoogleCredential("");
+      localStorage.setItem("token", data.token);
+      localStorage.setItem("user", JSON.stringify(data.user));
+      if (typeof googleContextRef.current?.onLogin === "function") {
+        googleContextRef.current.onLogin(data.user);
+      } else {
+        window.location.reload();
+      }
+    } catch (err) {
+      if (err.code === "GOOGLE_ONBOARDING_REQUIRED") {
+        const onboarding = err.details?.onboarding || {};
+        setPendingGoogleCredential(credential);
+        setMode("register");
+        setView("register");
+        setForm((previous) => ({
+          ...previous,
+          name: onboarding.name || previous.name,
+          email: onboarding.email || previous.email,
+          institution: "",
+          campus: "",
+        }));
+        setSuccessMessage(
+          "Choose your university and Main Campus, then finish creating your Google account.",
+        );
+        return;
+      }
+      if (err.code === "GOOGLE_AUTH_NOT_CONFIGURED") {
+        setError(
+          "Google sign-in is unavailable because GOOGLE_CLIENT_ID is missing from the backend deployment. Configure it to match the frontend Google OAuth Web client ID.",
+        );
+        return;
+      }
+      setError(err.message || "Google authentication failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
+  useEffect(() => {
+    if (!googleClientId) {
+      setGoogleSdkStatus("unconfigured");
+      return undefined;
+    }
+    let cancelled = false;
     const initializeGoogle = () => {
-      if (!window.google?.accounts?.id) return;
-      window.google.accounts.id.initialize({
-        client_id: clientId,
-        callback: async (response) => {
-          setError("");
-          setLoading(true);
-          try {
-            const data = await apiRequest("/api/auth/google", {
-              method: "POST",
-              body: JSON.stringify({
-                credential: response.credential,
-                institution: form.institution || undefined,
-                campus: form.campus || undefined,
-              }),
-            });
-            if (!data.token || !data.user) {
-              throw new Error("The server did not return a valid sign-in session.");
+      if (cancelled || !googleButtonRef.current) return;
+      if (!window.google?.accounts?.id) {
+        setGoogleSdkStatus("failed");
+        return;
+      }
+      try {
+        window.google.accounts.id.initialize({
+          client_id: googleClientId,
+          callback: (response) => {
+            if (!response?.credential) {
+              setError("Google sign-in was cancelled or could not be completed. Please try again.");
+              return;
             }
-            localStorage.setItem("token", data.token);
-            localStorage.setItem("user", JSON.stringify(data.user));
-            if (typeof onLogin === "function") {
-              onLogin(data.user);
-            } else {
-              window.location.reload();
-            }
-          } catch (err) {
-            setError(err.message || "Google authentication failed.");
-          } finally {
-            setLoading(false);
-          }
-        },
-      });
-      googleButtonRef.current.replaceChildren();
-      window.google.accounts.id.renderButton(googleButtonRef.current, {
-        theme: "outline",
-        size: "large",
-        width: 320,
-        text: mode === "register" ? "signup_with" : "signin_with",
-        shape: "pill",
-      });
+            authenticateWithGoogle(
+              response.credential,
+              googleContextRef.current?.form || defaultForm,
+            );
+          },
+          error_callback: () => {
+            setError("Google sign-in was cancelled or could not be opened. Please try again.");
+          },
+        });
+        googleButtonRef.current.replaceChildren();
+        window.google.accounts.id.renderButton(googleButtonRef.current, {
+          theme: "outline",
+          size: "large",
+          width: Math.min(320, googleButtonRef.current.clientWidth || 320),
+          text: "continue_with",
+          shape: "pill",
+        });
+        setGoogleSdkStatus("ready");
+      } catch {
+        setGoogleSdkStatus("failed");
+      }
     };
 
     if (window.google?.accounts?.id) {
       initializeGoogle();
-      return undefined;
+      return () => { cancelled = true; };
     }
 
-    const existingScript = document.querySelector('script[data-google-identity]');
-    const script = existingScript || document.createElement("script");
-    if (!existingScript) {
+    const script = document.querySelector('script[data-google-identity]') || document.createElement("script");
+    const onLoad = () => initializeGoogle();
+    const onError = () => {
+      if (!cancelled) setGoogleSdkStatus("failed");
+    };
+    if (!script.isConnected) {
       script.src = "https://accounts.google.com/gsi/client";
       script.async = true;
       script.defer = true;
       script.dataset.googleIdentity = "true";
       document.head.appendChild(script);
     }
-    script.addEventListener("load", initializeGoogle);
-    return () => script.removeEventListener("load", initializeGoogle);
-  }, [form.institution, form.campus, mode, onLogin]);
+    script.addEventListener("load", onLoad);
+    script.addEventListener("error", onError);
+    if (window.google?.accounts?.id) initializeGoogle();
+    return () => {
+      cancelled = true;
+      script.removeEventListener("load", onLoad);
+      script.removeEventListener("error", onError);
+    };
+  }, [authenticateWithGoogle, googleClientId]);
 
   const campuses = getAvailableCampuses(institutions, form.institution);
   const filteredInstitutions = searchInstitutions(institutions, institutionSearch);
 
   function selectInstitution(institution) {
+    const mainCampus = institution.campuses.find(
+      (campus) => campus.name.trim().toLowerCase() === "main campus",
+    );
     setForm((previous) => ({
       ...previous,
       institution: institution._id,
-      campus: "",
+      campus: mainCampus?._id || "",
     }));
     setInstitutionSearch(institution.name);
     setInstitutionDropdownOpen(false);
-    setActiveInstitutionIndex(0);
+    setActiveInstitutionIndex(-1);
   }
 
   function handleInstitutionSearchChange(value) {
     setInstitutionSearch(value);
     setInstitutionDropdownOpen(true);
-    setActiveInstitutionIndex(0);
+    setActiveInstitutionIndex(-1);
     setForm((previous) => ({ ...previous, institution: "", campus: "" }));
   }
 
@@ -192,17 +250,15 @@ function Auth({ onLogin, notice = "" }) {
     if (event.key === "ArrowUp" && filteredInstitutions.length > 0) {
       event.preventDefault();
       setInstitutionDropdownOpen(true);
-      setActiveInstitutionIndex((index) => Math.max(index - 1, 0));
+      setActiveInstitutionIndex((index) => (
+        index <= 0 ? filteredInstitutions.length - 1 : index - 1
+      ));
       return;
     }
     if (event.key === "Enter" && institutionDropdownOpen && filteredInstitutions.length > 0) {
       event.preventDefault();
       selectInstitution(filteredInstitutions[activeInstitutionIndex] || filteredInstitutions[0]);
     }
-  }
-
-  function retryInstitutionLoad() {
-    setInstitutionLoadAttempt((attempt) => attempt + 1);
   }
 
   function resetToLogin() {
@@ -830,15 +886,56 @@ function Auth({ onLogin, notice = "" }) {
           </div>
         )}
 
-        {import.meta.env.VITE_GOOGLE_CLIENT_ID && (
-          <>
-            <div ref={googleButtonRef} className="mb-4 flex min-h-11 justify-center" />
-            <div className="mb-4 flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">
-              <span className="h-px flex-1 bg-slate-200" />
-              <span>or continue with email</span>
-              <span className="h-px flex-1 bg-slate-200" />
-            </div>
-          </>
+        {googleClientId ? (
+          <div
+            ref={googleButtonRef}
+            aria-label="Continue with Google"
+            className="mb-4 flex min-h-11 justify-center"
+          >
+            {googleSdkStatus === "loading" && (
+              <span role="status" className="text-sm text-slate-500">
+                Loading Google sign-in...
+              </span>
+            )}
+            {googleSdkStatus === "failed" && (
+              <button
+                type="button"
+                disabled
+                className="w-full rounded-full border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-500"
+              >
+                Continue with Google
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="mb-4">
+            <button
+              type="button"
+              disabled
+              className="w-full rounded-full border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-500"
+            >
+              Continue with Google
+            </button>
+            <p role="status" className="mt-2 text-xs leading-5 text-amber-800">
+              Google sign-in is not configured for this deployment. Configure the same Google OAuth Web client ID as
+              {" "}VITE_GOOGLE_CLIENT_ID in the frontend build and GOOGLE_CLIENT_ID in the backend environment.
+            </p>
+          </div>
+        )}
+        {googleSdkStatus === "failed" && (
+          <p role="alert" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Google sign-in could not load. Check access to accounts.google.com and reload the page.
+          </p>
+        )}
+        <div className="mb-4 flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">
+          <span className="h-px flex-1 bg-slate-200" />
+          <span>or continue with email</span>
+          <span className="h-px flex-1 bg-slate-200" />
+        </div>
+        {successMessage && (
+          <div role="status" className="mb-4 rounded-xl border border-green-200 bg-green-50 p-3 text-sm text-green-800">
+            {successMessage}
+          </div>
         )}
 
         {mode === "login" ? (
@@ -952,7 +1049,7 @@ function Auth({ onLogin, notice = "" }) {
                   type="search"
                   role="combobox"
                   aria-autocomplete="list"
-                  aria-expanded={institutionDropdownOpen && !loadingInstitutions && !institutionLoadError}
+                  aria-expanded={institutionDropdownOpen && !loadingInstitutions}
                   aria-controls="registration-institution-options"
                   aria-activedescendant={
                     institutionDropdownOpen && filteredInstitutions[activeInstitutionIndex]
@@ -969,13 +1066,12 @@ function Auth({ onLogin, notice = "" }) {
                   }}
                   onKeyDown={handleInstitutionSearchKeyDown}
                   required
-                  disabled={loadingInstitutions || Boolean(institutionLoadError)}
                   placeholder={loadingInstitutions ? "Loading universities..." : "Search or choose your university"}
                   autoComplete="off"
                   className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100"
                 />
 
-                {institutionDropdownOpen && !loadingInstitutions && !institutionLoadError && (
+                {institutionDropdownOpen && !loadingInstitutions && (
                   <div
                     id="registration-institution-options"
                     role="listbox"
@@ -998,8 +1094,10 @@ function Auth({ onLogin, notice = "" }) {
                         }`}
                       >
                         <span className="block font-medium">{institution.name}</span>
-                        {institution.state && (
-                          <span className="block text-xs text-slate-500">{institution.state}</span>
+                        {(institution.state || institution.type) && (
+                          <span className="block text-xs capitalize text-slate-500">
+                            {[institution.state, institution.type].filter(Boolean).join(" · ")}
+                          </span>
                         )}
                       </div>
                     )) : (
@@ -1013,21 +1111,19 @@ function Auth({ onLogin, notice = "" }) {
 
               {loadingInstitutions && (
                 <p role="status" className="mt-2 text-sm text-slate-500">
-                  Loading the complete university directory...
+                  Loading universities...
                 </p>
               )}
 
-              {institutionLoadError && (
-                <div role="alert" className="mt-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                  <p>{institutionLoadError}</p>
-                  <button
-                    type="button"
-                    onClick={retryInstitutionLoad}
-                    className="mt-2 font-semibold underline underline-offset-2"
-                  >
-                    Retry loading universities
-                  </button>
-                </div>
+              {institutionDirectoryFallback && !loadingInstitutions && (
+                <p role="status" className="mt-2 text-xs leading-5 text-amber-800">
+                  Showing the built-in Nigerian university list. Your selection will be matched or added during registration.
+                </p>
+              )}
+              {institutions.length > 0 && (
+                <p className="mt-2 text-xs leading-5 text-slate-500">
+                  University selection is separate from student identity verification.
+                </p>
               )}
             </div>
 
@@ -1058,6 +1154,16 @@ function Auth({ onLogin, notice = "" }) {
                   </option>
                 ))}
               </select>
+              {pendingGoogleCredential && form.institution && form.campus && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => authenticateWithGoogle(pendingGoogleCredential, form)}
+                  className="mt-3 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {loading ? "Please wait..." : "Finish Google sign-up"}
+                </button>
+              )}
             </div>
 
             <div>

@@ -3261,7 +3261,7 @@ function App() {
                       <p className="mt-2 text-sm font-medium text-slate-800">
                         {user.isVerifiedStudent
                           ? "Verified student"
-                          : "Not verified"}
+                          : "Not yet verified"}
                       </p>
                     </div>
                   </div>
