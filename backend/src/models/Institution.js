@@ -9,6 +9,13 @@ const institutionSchema = new mongoose.Schema(
       trim: true,
     },
 
+    nucId: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
+    },
+
     shortName: {
       type: String,
       trim: true,

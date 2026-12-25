@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { LogIn, UserPlus, School, ArrowLeft, Eye, EyeOff } from "lucide-react";
 import { apiRequest } from "./services/api.js";
 import { normalizeDisplayName, validateDisplayName } from "./services/userIdentity.js";
+import {
+  getAvailableCampuses,
+  getInstitutionRegistrationPayload,
+  loadInstitutionDirectory,
+  searchInstitutions,
+} from "./services/institutionDirectory.js";
 import campusConnectLogo from "./assets/cclogo.jpeg";
 
 const defaultForm = {
@@ -17,7 +23,12 @@ function Auth({ onLogin, notice = "" }) {
   const [view, setView] = useState("login");
   const [form, setForm] = useState(defaultForm);
   const [institutions, setInstitutions] = useState([]);
+  const [institutionSearch, setInstitutionSearch] = useState("");
+  const [institutionDropdownOpen, setInstitutionDropdownOpen] = useState(false);
+  const [activeInstitutionIndex, setActiveInstitutionIndex] = useState(0);
   const [loadingInstitutions, setLoadingInstitutions] = useState(false);
+  const [institutionLoadError, setInstitutionLoadError] = useState("");
+  const [institutionLoadAttempt, setInstitutionLoadAttempt] = useState(0);
   const [loading, setLoading] = useState(false);
   const [resendingType, setResendingType] = useState("");
   const [showLoginPassword, setShowLoginPassword] = useState(false);
@@ -40,17 +51,22 @@ function Auth({ onLogin, notice = "" }) {
 
     async function fetchInstitutions() {
       setLoadingInstitutions(true);
-      setError("");
+      setInstitutionLoadError("");
+      setInstitutions([]);
+      setInstitutionSearch("");
+      setInstitutionDropdownOpen(false);
+      setForm((previous) => ({ ...previous, institution: "", campus: "" }));
 
       try {
-        const data = await apiRequest("/api/institutions", { method: "GET" });
-
+        const directory = await loadInstitutionDirectory(apiRequest);
         if (!cancelled) {
-          setInstitutions(data.institutions || []);
+          setInstitutions(directory);
         }
       } catch (err) {
         if (!cancelled) {
-          setError(`Could not load institutions: ${err.message}`);
+          setInstitutionLoadError(
+            `Could not load the university directory: ${err.message || "Please try again."}`,
+          );
         }
       } finally {
         if (!cancelled) {
@@ -64,7 +80,7 @@ function Auth({ onLogin, notice = "" }) {
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [mode, institutionLoadAttempt]);
 
   useEffect(() => {
     if (resendSeconds <= 0) return undefined;
@@ -141,11 +157,53 @@ function Auth({ onLogin, notice = "" }) {
     return () => script.removeEventListener("load", initializeGoogle);
   }, [form.institution, form.campus, mode, onLogin]);
 
-  const selectedInstitution = institutions.find(
-    (institution) => institution._id === form.institution,
-  );
+  const campuses = getAvailableCampuses(institutions, form.institution);
+  const filteredInstitutions = searchInstitutions(institutions, institutionSearch);
 
-  const campuses = selectedInstitution?.campuses || [];
+  function selectInstitution(institution) {
+    setForm((previous) => ({
+      ...previous,
+      institution: institution._id,
+      campus: "",
+    }));
+    setInstitutionSearch(institution.name);
+    setInstitutionDropdownOpen(false);
+    setActiveInstitutionIndex(0);
+  }
+
+  function handleInstitutionSearchChange(value) {
+    setInstitutionSearch(value);
+    setInstitutionDropdownOpen(true);
+    setActiveInstitutionIndex(0);
+    setForm((previous) => ({ ...previous, institution: "", campus: "" }));
+  }
+
+  function handleInstitutionSearchKeyDown(event) {
+    if (event.key === "Escape") {
+      setInstitutionDropdownOpen(false);
+      return;
+    }
+    if (event.key === "ArrowDown" && filteredInstitutions.length > 0) {
+      event.preventDefault();
+      setInstitutionDropdownOpen(true);
+      setActiveInstitutionIndex((index) => Math.min(index + 1, filteredInstitutions.length - 1));
+      return;
+    }
+    if (event.key === "ArrowUp" && filteredInstitutions.length > 0) {
+      event.preventDefault();
+      setInstitutionDropdownOpen(true);
+      setActiveInstitutionIndex((index) => Math.max(index - 1, 0));
+      return;
+    }
+    if (event.key === "Enter" && institutionDropdownOpen && filteredInstitutions.length > 0) {
+      event.preventDefault();
+      selectInstitution(filteredInstitutions[activeInstitutionIndex] || filteredInstitutions[0]);
+    }
+  }
+
+  function retryInstitutionLoad() {
+    setInstitutionLoadAttempt((attempt) => attempt + 1);
+  }
 
   function resetToLogin() {
     setMode("login");
@@ -216,6 +274,10 @@ function Auth({ onLogin, notice = "" }) {
       setError(displayNameError);
       return;
     }
+    if (!form.institution || !form.campus) {
+      setError("Choose your university and campus to continue.");
+      return;
+    }
     setLoading(true);
 
     try {
@@ -225,8 +287,7 @@ function Auth({ onLogin, notice = "" }) {
           name: normalizeDisplayName(form.name),
           email: form.email.trim(),
           password: form.password,
-          institution: form.institution,
-          campus: form.campus,
+          ...getInstitutionRegistrationPayload(form),
         }),
       });
 
@@ -877,37 +938,97 @@ function Auth({ onLogin, notice = "" }) {
 
             <div>
               <label className="mb-1.5 block text-sm font-semibold">
-                Institution
+                University
               </label>
 
-              <div className="relative">
+              <div className="relative z-20">
                 <School
                   size={18}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                  className="pointer-events-none absolute left-3 top-3.5 text-slate-400"
                 />
 
-                <select
-                  name="institution"
-                  value={form.institution}
-                  onChange={handleChange}
+                <input
+                  id="registration-institution"
+                  type="search"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={institutionDropdownOpen && !loadingInstitutions && !institutionLoadError}
+                  aria-controls="registration-institution-options"
+                  aria-activedescendant={
+                    institutionDropdownOpen && filteredInstitutions[activeInstitutionIndex]
+                      ? `registration-institution-${filteredInstitutions[activeInstitutionIndex]._id}`
+                      : undefined
+                  }
+                  value={institutionSearch}
+                  onChange={(event) => handleInstitutionSearchChange(event.target.value)}
+                  onFocus={() => setInstitutionDropdownOpen(true)}
+                  onBlur={(event) => {
+                    if (!event.currentTarget.parentElement.contains(event.relatedTarget)) {
+                      setInstitutionDropdownOpen(false);
+                    }
+                  }}
+                  onKeyDown={handleInstitutionSearchKeyDown}
                   required
-                  disabled={loadingInstitutions}
+                  disabled={loadingInstitutions || Boolean(institutionLoadError)}
+                  placeholder={loadingInstitutions ? "Loading universities..." : "Search or choose your university"}
+                  autoComplete="off"
                   className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100"
-                >
-                  <option value="">
-                    {loadingInstitutions
-                      ? "Loading institutions..."
-                      : "Choose your institution"}
-                  </option>
+                />
 
-                  {institutions.map((institution) => (
-                    <option key={institution._id} value={institution._id}>
-                      {institution.name}
-                      {institution.state ? ` — ${institution.state}` : ""}
-                    </option>
-                  ))}
-                </select>
+                {institutionDropdownOpen && !loadingInstitutions && !institutionLoadError && (
+                  <div
+                    id="registration-institution-options"
+                    role="listbox"
+                    aria-label="Available universities"
+                    className="absolute left-0 right-0 top-full z-[80] mt-1 max-h-60 overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white py-1 shadow-xl"
+                  >
+                    {filteredInstitutions.length > 0 ? filteredInstitutions.map((institution, index) => (
+                      <div
+                        id={`registration-institution-${institution._id}`}
+                        key={institution._id}
+                        role="option"
+                        aria-selected={form.institution === institution._id}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseMove={() => setActiveInstitutionIndex(index)}
+                        onClick={() => selectInstitution(institution)}
+                        className={`cursor-pointer px-4 py-2.5 text-sm ${
+                          index === activeInstitutionIndex
+                            ? "bg-blue-50 text-blue-800"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span className="block font-medium">{institution.name}</span>
+                        {institution.state && (
+                          <span className="block text-xs text-slate-500">{institution.state}</span>
+                        )}
+                      </div>
+                    )) : (
+                      <p className="px-4 py-3 text-sm text-slate-500">
+                        No universities match your search.
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {loadingInstitutions && (
+                <p role="status" className="mt-2 text-sm text-slate-500">
+                  Loading the complete university directory...
+                </p>
+              )}
+
+              {institutionLoadError && (
+                <div role="alert" className="mt-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                  <p>{institutionLoadError}</p>
+                  <button
+                    type="button"
+                    onClick={retryInstitutionLoad}
+                    className="mt-2 font-semibold underline underline-offset-2"
+                  >
+                    Retry loading universities
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>

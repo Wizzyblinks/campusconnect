@@ -139,6 +139,23 @@ test("invalid login credentials do not expire an existing saved session", async 
   });
 });
 
+test("public institution pages remain public when pagination query parameters are present", async () => {
+  const token = makeToken(Math.floor(Date.now() / 1000) - 60);
+  await withBrowserStorage({ token, user: JSON.stringify({ id: "user-1" }) }, async ({ storage, events }) => {
+    globalThis.fetch = async (_url, options) => {
+      assert.equal(options.headers.Authorization, undefined);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ institutions: [] }),
+      };
+    };
+    await apiRequest("/api/institutions?page=2");
+    assert.equal(storage.get("token"), token);
+    assert.deepEqual(events, []);
+  });
+});
+
 test("logout cleanup clears both the token and saved user", async () => {
   const token = makeToken(Math.floor(Date.now() / 1000) + 300);
   await withBrowserStorage({ token, user: JSON.stringify({ id: "user-1" }) }, async ({ storage, events }) => {

@@ -76,7 +76,7 @@ export async function apiRequest(endpoint, options = {}) {
   const baseUrl = API_URL.replace(/\/+$/, "");
   const path = endpoint.startsWith("/") ? endpoint : "/" + endpoint;
   const url = baseUrl + path;
-  const publicRequest = publicEndpoints.has(path.replace(/\/+$/, ""));
+  const publicRequest = publicEndpoints.has(path.split("?")[0].replace(/\/+$/, ""));
   const token = localStorage.getItem("token");
 
   if (token && !publicRequest && isTokenExpired(token)) {

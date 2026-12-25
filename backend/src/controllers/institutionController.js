@@ -1,4 +1,5 @@
 import Institution from "../models/Institution.js";
+import { serializeInstitutionDirectory } from "../services/institutionDirectory.js";
 
 export const createInstitution = async (req, res) => {
   try {
@@ -46,16 +47,10 @@ export const createInstitution = async (req, res) => {
 export const getInstitutions = async (req, res) => {
   try {
     const institutions = await Institution.find({ active: true })
-      .select("name shortName state type campuses active verificationMethod officialVerificationUrl")
+      .select("name shortName state type campuses active verificationMethod officialVerificationUrl nucId")
       .sort({ name: 1 });
 
-    res.json({
-      institutions: institutions.map((institution) => {
-        const plain = institution.toObject();
-        plain.campuses = (plain.campuses || []).filter((campus) => campus.active !== false);
-        return plain;
-      }),
-    });
+    res.json(serializeInstitutionDirectory(institutions));
   } catch (error) {
     res.status(500).json({
       message: "Failed to fetch institutions",

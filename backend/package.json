@@ -10,6 +10,8 @@
     "test:email": "node scripts/test-email.js",
     "test:auth-otp": "node --test tests/otp-resend.test.js",
     "db:restore-ritman-main-campus": "node scripts/restore-ritman-main-campus.js",
+    "db:seed-nuc-universities": "node scripts/seed-nuc-universities.js",
+    "db:audit-nuc-universities": "node scripts/audit-nuc-universities.js",
     "db:migrate-payment-attempt-index": "node scripts/migrate-payment-attempt-index.js",
     "db:migrate-study-assets-private": "node scripts/migrate-study-assets-private.js",
     "db:review-usernames": "node scripts/review-usernames.js",
